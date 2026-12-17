@@ -2,8 +2,8 @@
 ==IslandPlugin==
 @id          quota
 @name        AI 额度
-@description 自动识别 Codex、Claude Code 和 Antigravity，分卡查看订阅限额、重置倒计时和本机 Token 用量，查询 DeepSeek、Kimi、阶跃星辰和小米 MiMo 余额
-@version     0.2.4
+@description 自动识别 Codex、Claude Code、Antigravity、DeepSeek Harness、TRAE CN 和 WorkBuddy，分卡查看订阅限额、重置倒计时和本机 Token 用量，查询 DeepSeek、Kimi、阶跃星辰和小米 MiMo 余额
+@version     0.2.5
 @author      NodeLane
 @api         1
 @min_host    0.4.4
@@ -14,6 +14,9 @@
 codex = { type = "toggle", label = "Codex", default = true }
 claude = { type = "toggle", label = "Claude Code", default = true }
 agy = { type = "toggle", label = "Antigravity", default = true }
+dsh = { type = "toggle", label = "DeepSeek Harness", default = true }
+trae = { type = "toggle", label = "TRAE CN", default = true }
+workbuddy = { type = "toggle", label = "WorkBuddy", default = true }
 environment = { type = "toggle", label = "自动识别环境变量中的平台密钥", default = true }
 wallets = { type = "custom", label = "账户余额", default = [] }
 ==/Settings==
@@ -26,7 +29,9 @@ local http, json, quota = require "island.http", require "island.json", require 
 local ui, p, f, prefs = island.ui, require "island.presentation", require "island.forms", island.prefs
 local color = p.color
 local pink, lime, aqua = "#FF376B", "#ACF538", "#35DFF6"
-local plans = { "codex", "claude", "agy" }
+-- 订阅卡来源：本机登录的扫描来源也各占一张卡片，不再放入账户余额。
+-- DeepSeek Harness 只有余额没有周期限额，默认排在订阅与胶囊的最后。
+local plans = { "codex", "claude", "agy", "trae", "workbuddy", "dsh" }
 local wallets = { "deepseek", "kimi", "stepfun", "mimo" }
 local sources = {
     codex = { name = "Codex", tint = pink, url = "https://chatgpt.com/backend-api/wham/usage" },
@@ -40,7 +45,18 @@ local sources = {
         url = "https://api.stepfun.com/v1/accounts" },
     mimo = { name = "小米 MiMo", tint = "#FF8537", env = "MIMO_API_KEY",
         url = "https://api.xiaomimimo.com/v1/platform/balance" },
+    dsh = { name = "DeepSeek Harness", tint = "#507BFF", scan = true,
+        url = "https://platform.deepseek.com/api/v0/users/get_user_summary" },
+    trae = { name = "TRAE CN", tint = "#8B5CF6", scan = true },
+    workbuddy = { name = "WorkBuddy", tint = "#2E8BFF", scan = true },
 }
+local workbuddy_origin = "https://www.workbuddy.cn"
+local workbuddy_slot = "workbuddy.session"
+local workbuddy_chunk = "workbuddy.session."
+local workbuddy_chunk_size = 1800
+local function scan_platform(id)
+    return sources[id] and sources[id].scan
+end
 
 local function object(v)
     return type(v) == "table" and v or {}
@@ -203,16 +219,22 @@ local function balance(id, data)
     if #amounts > 0 then return amounts end
 end
 
+-- 宿主 HTTP 默认只读环境变量代理；这里读取当前用户的 Windows 系统代理，失败时再直连重试。
+local function proxy_url()
+    local ok, value = pcall(quota.system_proxy)
+    if ok and type(value) == "string" and value ~= "" then return value end
+end
+
 local function request(id, key, done, login)
     if type(key) ~= "string" or not key:match("^[!-~]+$") then return done(nil, "请检查密钥") end
     local headers = { Authorization = "Bearer " .. key, Accept = "application/json" }
     if id == "codex" then headers["ChatGPT-Account-Id"] = login.account end
     if id == "claude" then headers["anthropic-beta"] = "oauth-2025-04-20" end
+    local finished, current = false, {}
     -- 密钥只发给选中平台的固定官方地址，不跟随跳转，也不回显服务端错误正文。
-    local ok, cancel = pcall(http.request_async, {
-        url = sources[id].url, headers = headers, follow_redirects = false,
-        timeout_ms = 10000, connect_timeout_ms = 4000, accept_encoding = "",
-    }, function(r, err)
+    local function finish(r, err)
+        if finished then return end
+        finished = true
         if not r then return done(nil, err == "timeout" and "查询超时" or "连接失败") end
         if r.status == 401 or r.status == 403 then
             return done(nil, login and "请重新登录" or "密钥无效")
@@ -226,9 +248,451 @@ local function request(id, key, done, login)
             data.subscriptionExpiresAt = data.plan_type == login.plan and login.expiry or nil
         end
         done(subscription(id, data, login.plan))
+    end
+    local function launch(proxy)
+        local opts = { url = sources[id].url, headers = headers, follow_redirects = false,
+            timeout_ms = 10000, connect_timeout_ms = 4000, accept_encoding = "" }
+        if proxy then opts.proxy, opts.no_proxy = proxy, "" end
+        local ok, cancel = pcall(http.request_async, opts, function(r, err)
+            current.cancel = nil
+            if finished then return end
+            if not r and proxy then return launch(nil) end
+            finish(r, err)
+        end)
+        if ok and cancel then current.cancel = cancel
+        elseif proxy then launch(nil)
+        else finish(nil, "unavailable") end
+    end
+    launch(proxy_url())
+    return function()
+        if finished then return end
+        finished = true
+        if current.cancel then current.cancel(); current.cancel = nil end
+    end
+end
+
+-- 本机登录来源用固定官方地址、禁用跳转的异步请求；凭据只放进本次请求头。
+local function json_call(url, headers, method, body, done)
+    headers.Accept = "application/json"
+    local finished, current = false, {}
+    local function finish(r, err)
+        if finished then return end
+        finished = true
+        if not r then return done(nil, err == "timeout" and "查询超时" or "连接失败") end
+        if r.status == 401 or r.status == 403 then return done(nil, "请重新登录") end
+        if r.status == 429 then return done(nil, "请求过于频繁") end
+        if r.status ~= 200 then return done(nil, "查询失败") end
+        done(object(json.decode(r.body)))
+    end
+    local function launch(proxy)
+        local opts = { url = url, headers = headers, follow_redirects = false,
+            timeout_ms = 10000, connect_timeout_ms = 4000, accept_encoding = "" }
+        if method then opts.method = method end
+        if body then opts.body = body end
+        if proxy then opts.proxy, opts.no_proxy = proxy, "" end
+        local ok, cancel = pcall(http.request_async, opts, function(r, err)
+            current.cancel = nil
+            if finished then return end
+            if not r and proxy then return launch(nil) end
+            finish(r, err)
+        end)
+        if ok and cancel then current.cancel = cancel
+        elseif proxy then launch(nil)
+        else finish(nil, "unavailable") end
+    end
+    launch(proxy_url())
+    return function()
+        if finished then return end
+        finished = true
+        if current.cancel then current.cancel(); current.cancel = nil end
+    end
+end
+
+local function cents(v)
+    return math.max(0, math.floor((number(v) or 0) * 100 + 0.000001) / 100)
+end
+
+local function credit(v)
+    return string.format("%.2f", cents(v)):gsub("%.?0+$", "")
+end
+
+local function count(v)
+    return credit(v) .. " 积分"
+end
+
+local function header(v)
+    if type(v) == "string" and v:match("^[!-~]+$") then return v end
+end
+
+-- 扫描登录来源的读数是订阅结构：窗口承载余额或积分，环显示剩余比例。
+local function scan_result(windows, plan, note, detail)
+    local low
+    for _, w in ipairs(windows) do
+        if not low or w.left < low.left then low = w end
+    end
+    if not low then return end
+    return { windows = windows, main = windows, low = low, plan = plan, note = note, detail = detail }
+end
+
+local function scan_window(label, left, total, hint, reset)
+    local ratio = total and total > 0 and math.max(0, math.min(1, left / total)) or 1
+    return { label = label, left = ratio, hint = hint, reset = reset }
+end
+
+-- DeepSeek Harness 只有账户余额，没有周期限额：不造百分比环，只显示金额与明细。
+local function dsh_summary(data)
+    if number(data.code) ~= 0 or number(object(data.data).biz_code) ~= 0 then return end
+    local biz = object(object(data.data).biz_data)
+    local function sums(key, field)
+        local out = {}
+        for _, entry in ipairs(object(biz[key])) do
+            local row = object(entry)
+            local value = number(row[field])
+            if (row.currency == "CNY" or row.currency == "USD") and value then
+                out[row.currency] = (out[row.currency] or 0) + value
+            end
+        end
+        return out
+    end
+    local normal, bonus, costs = sums("normal_wallets", "balance"),
+        sums("bonus_wallets", "balance"), sums("total_costs", "amount")
+    local notes, details, totals = {}, {}, {}
+    for _, currency in ipairs({ "CNY", "USD" }) do
+        if normal[currency] or bonus[currency] then
+            local cash, gift = cents(normal[currency]), cents(bonus[currency])
+            local balance = cash + gift
+            local value = money(balance, currency)
+            if value then
+                local spent = cents(costs[currency] or 0)
+                notes[#notes + 1] = value
+                if costs[currency] then
+                    totals[#totals + 1] = money(spent, currency)
+                end
+                local detail = "现金 " .. money(cash, currency) .. "   赠金 " .. money(gift, currency)
+                if costs[currency] then
+                    detail = detail .. "   累计消费 " .. money(spent, currency)
+                end
+                details[#details + 1] = detail
+            end
+        end
+    end
+    if #notes == 0 then return end
+    local balance = table.concat(notes, " · ")
+    return { windows = {}, main = {}, balance = balance, note = balance,
+        total = #totals > 0 and table.concat(totals, " · ") or nil,
+        detail = table.concat(details, "  ·  ") }
+end
+
+-- 今日消耗取平台当月逐日费用接口中今天的合计（各模型、各类 Token 费用相加）。
+local function dsh_today_cost(data, day)
+    if number(data.code) ~= 0 or number(object(data.data).biz_code) ~= 0 then return end
+    for _, entry in ipairs(object(object(data.data).biz_data)) do
+        local group = object(entry)
+        local currency = group.currency == "CNY" and "CNY" or group.currency == "USD" and "USD" or nil
+        if currency then
+            for _, item in ipairs(object(group.days)) do
+                local row = object(item)
+                if row.date == day then
+                    local sum = 0
+                    for _, model in ipairs(object(row.data)) do
+                        for _, usage in ipairs(object(object(model).usage)) do
+                            sum = sum + (number(object(usage).amount) or 0)
+                        end
+                    end
+                    return money(cents(sum), currency)
+                end
+            end
+        end
+    end
+end
+
+local function dsh_key_query(key, done)
+    return request("deepseek", key, function(amounts, err)
+        if not amounts then return done(nil, err) end
+        local values, details = {}, {}
+        for _, item in ipairs(amounts) do
+            values[#values + 1] = item.value
+            if item.detail and item.detail ~= "" then details[#details + 1] = item.detail end
+        end
+        local note = table.concat(values, " · ")
+        local reading = { windows = {}, main = {}, balance = note, plan = "API Key", note = note }
+        if #details > 0 then reading.detail = table.concat(details, "  ·  ") end
+        done(reading)
     end)
-    if ok and cancel then return cancel end
-    done(nil, "连接失败")
+end
+
+local function dsh_query(done)
+    local token, key = quota.dsh_token()
+    if not token then return done(nil, key == "missing" and "missing" or "无法读取本机登录") end
+    -- 未登录账户时退回 Harness Models 页保存的 API Key，只能显示充值与赠送余额。
+    if token == "" then
+        if key == "" then return done(nil, "missing") end
+        return dsh_key_query(key, done)
+    end
+    local headers = { ["x-dsh-auth-token"] = token }
+    local cancel
+    cancel = json_call(sources.dsh.url, headers, nil, nil, function(data, err)
+        if not data then return done(nil, err) end
+        if number(data.code) == 40003 then return done(nil, "请重新登录") end
+        local reading = dsh_summary(data)
+        if not reading then return done(nil, "暂无读数") end
+        -- 今日消耗来自平台当月逐日费用；该接口失败时仍显示余额与累计消耗。
+        local now = os.date("*t")
+        local day = string.format("%04d-%02d-%02d", now.year, now.month, now.day)
+        local cost_url = "https://platform.deepseek.com/api/v0/usage/cost?month=" .. now.month .. "&year=" .. now.year
+        cancel = json_call(cost_url, headers, nil, nil, function(cost)
+            reading.today = cost and dsh_today_cost(cost, day) or nil
+            done(reading)
+        end)
+    end)
+    return function() if cancel then cancel() end end
+end
+
+-- 取当前订阅档位：按 Ultra、Pro+、Pro、Lite、Express、Free 的优先级找主套餐。
+local function trae_plan(packs)
+    local names = { [6] = "Ultra", [4] = "Pro+", [1] = "Pro", [8] = "Lite", [100] = "Express", [0] = "Free" }
+    local function product(row)
+        return number(object(row.entitlement_base_info).product_type) or number(row.product_type) or -1
+    end
+    local primary
+    for _, kind in ipairs({ 6, 4, 1, 8, 100, 0 }) do
+        for _, row in ipairs(packs) do
+            if product(row) == kind then primary = row; break end
+        end
+        if primary then break end
+    end
+    primary = primary or packs[1]
+    if type(primary) ~= "table" then return end
+    local name = names[product(primary)]
+    if name then return name end
+    local desc = primary.display_desc
+    if type(desc) == "string" then
+        desc = desc:match("^%s*(.-)%s*$")
+        if desc ~= "" and #desc <= 48 and not desc:find("%c") then return desc end
+    end
+end
+
+-- TRAE CN 按积分、国际版按美元额度显示；积分桶的最早到期时间作为到期时间。
+local function trae_usage(data, edition)
+    if number(data.code) and data.code ~= 0 then return end
+    local packs = {}
+    for _, entry in ipairs(object(data.user_entitlement_pack_list)) do
+        local row = object(entry)
+        local kind = number(object(row.entitlement_base_info).product_type) or number(row.product_type) or -1
+        if row.is_hide ~= true and kind ~= 3 then packs[#packs + 1] = row end
+    end
+    local plan = trae_plan(packs)
+    if not plan and edition == "intl" then plan = "国际版" end
+    if data.is_credits_billing == true or edition == "cn" then
+        local left, total = number(data.total_balance), number(data.total_quota)
+        if not left then
+            total, left = 0, 0
+            for _, entry in ipairs(packs) do
+                local row = object(entry)
+                local limit = number(object(object(row.entitlement_base_info).quota).credits_limit) or 0
+                if limit > 0 then
+                    total = total + limit
+                    left = left + math.max(0, limit - (number(object(row.usage).credits_amount) or 0))
+                end
+            end
+        end
+        if not left or (total or 0) <= 0 then return end
+        local earliest
+        for _, entry in ipairs(object(data.credit_category_summaries)) do
+            local ms = number(object(entry).earliest_expire_time_ms)
+            if ms and ms > 0 and ms < 4102444800 * 1000 then
+                if not earliest or ms < earliest then earliest = ms end
+            end
+        end
+        local reset = earliest and math.floor(earliest / 1000) or nil
+        local w = scan_window("积分", left, total, reset and os.date("%m/%d 到期", reset) or "长期有效", reset)
+        return scan_result({ w }, plan, credit(left) .. " / " .. credit(total) .. " 积分")
+    end
+    local cap, used = 0, 0
+    for _, entry in ipairs(packs) do
+        local row = object(entry)
+        if row.is_hide ~= true then
+            cap = cap + (number(object(object(row.entitlement_base_info).quota).basic_usage_limit) or 0)
+            used = used + (number(object(row.usage).basic_usage_amount) or 0)
+        end
+    end
+    if cap <= 0 then return end
+    local left = math.max(0, cap - used)
+    local w = scan_window("美元额度", left, cap, "长期有效")
+    return scan_result({ w }, plan, money(left, "USD") .. " / " .. money(cap, "USD"))
+end
+
+local function trae_query(done)
+    local token, edition = quota.trae_token()
+    if not token then return done(nil, edition == "missing" and "missing" or "无法读取本机登录") end
+    local cn = edition == "cn"
+    local url = cn and "https://api.trae.cn/trae/api/v2/pay/ide_user_ent_usage"
+        or "https://api-sg-central.trae.ai/trae/api/v1/pay/ide_user_ent_usage"
+    local headers = { Authorization = "Cloud-IDE-JWT " .. token, ["Content-Type"] = "application/json" }
+    if cn then headers["X-User-Region"] = "CN" end
+    local body = cn and '{"require_usage":true,"req_source":1}' or '{"require_usage":true}'
+    return json_call(url, headers, "POST", body, function(data, err)
+        if not data then return done(nil, err) end
+        local reading = trae_usage(data, edition)
+        if reading then return done(reading) end
+        done(nil, "暂无读数")
+    end)
+end
+
+-- WorkBuddy 官网给插件的登录只存凭据槽，不进入设置、视图或日志。
+local function workbuddy_parts()
+    local ok, raw = pcall(island.secrets.get, workbuddy_chunk .. "n")
+    if not ok or type(raw) ~= "string" then return end
+    local n = tonumber(raw)
+    if n and n >= 1 and n <= 64 and n % 1 == 0 then return n end
+end
+
+local function workbuddy_session()
+    local body
+    local count = workbuddy_parts()
+    if count then
+        local parts = {}
+        for i = 1, count do
+            local ok, part = pcall(island.secrets.get, workbuddy_chunk .. i)
+            if not ok or type(part) ~= "string" then return end
+            parts[#parts + 1] = part
+        end
+        body = table.concat(parts)
+    else
+        local ok, single = pcall(island.secrets.get, workbuddy_slot)
+        if not ok or type(single) ~= "string" then return end
+        body = single
+    end
+    local s = object(json.decode(body))
+    local a, u = header(s.a), header(s.u)
+    if not a or not u then return end
+    return { a = a, r = header(s.r) or "", u = u, d = header(s.d) or "" }
+end
+
+-- Windows 凭据库单槽上限 2560 字节，WorkBuddy 的访问令牌加刷新令牌可能超过它，按片写入。
+local function workbuddy_store(s)
+    local function quoted(text)
+        local ok, value = pcall(json.quote, text)
+        if ok and type(value) == "string" then return value end
+    end
+    local a, r, u, d = quoted(s.a), quoted(s.r), quoted(s.u), quoted(s.d)
+    if not (a and r and u and d) then return false, "invalid" end
+    local body = '{"a":' .. a .. ',"r":' .. r .. ',"u":' .. u .. ',"d":' .. d .. '}'
+    local chunks = {}
+    for i = 1, #body, workbuddy_chunk_size do
+        chunks[#chunks + 1] = body:sub(i, i + workbuddy_chunk_size - 1)
+    end
+    local previous = workbuddy_parts() or 0
+    for i, chunk in ipairs(chunks) do
+        local ok, err = pcall(island.secrets.set, workbuddy_chunk .. i, chunk)
+        if not ok then
+            -- 写入失败时整体作废旧记录，避免读到新旧混合的分片。
+            pcall(island.secrets.delete, workbuddy_chunk .. "n")
+            for j = 1, math.max(#chunks, previous) do
+                pcall(island.secrets.delete, workbuddy_chunk .. j)
+            end
+            return false, err
+        end
+    end
+    local ok, err = pcall(island.secrets.set, workbuddy_chunk .. "n", tostring(#chunks))
+    if not ok then
+        for i = 1, #chunks do pcall(island.secrets.delete, workbuddy_chunk .. i) end
+        return false, err
+    end
+    for i = #chunks + 1, previous do pcall(island.secrets.delete, workbuddy_chunk .. i) end
+    pcall(island.secrets.delete, workbuddy_slot)
+    return true
+end
+
+local function workbuddy_clear()
+    local ok = true
+    for i = 1, 64 do
+        ok = pcall(island.secrets.delete, workbuddy_chunk .. i) and ok
+    end
+    ok = pcall(island.secrets.delete, workbuddy_chunk .. "n") and ok
+    ok = pcall(island.secrets.delete, workbuddy_slot) and ok
+    return ok
+end
+
+-- 只转述宿主给出的安全错误类别，不包含令牌或其他正文。
+local function workbuddy_store_error(reason)
+    if type(reason) == "string" then
+        if reason:find("blob limit", 1, true) or reason:find("exceeds", 1, true) then
+            return "登录凭据过长，无法保存"
+        end
+        if reason:find("generation has ended", 1, true) then
+            return "插件正在重新加载，请稍后再登录"
+        end
+    end
+    return "无法保存登录凭据"
+end
+
+local function workbuddy_reading(data)
+    local d = object(data.data)
+    local total, left = 0, 0
+    local groups = object(d.CreditGroups)
+    if #groups > 0 then
+        for _, entry in ipairs(groups) do
+            local row = object(entry)
+            total = total + (number(row.CycleTotalCapacity) or 0)
+            left = left + (number(row.CycleRemainCapacity) or 0)
+        end
+    else
+        for _, entry in ipairs(object(d.Packages)) do
+            local row = object(entry)
+            total = total + (number(row.CycleTotalCapacity) or 0)
+            left = left + (number(row.CycleRemainCapacity) or 0)
+        end
+    end
+    if total <= 0 and left <= 0 then return end
+    local function title(value)
+        if type(value) ~= "string" then return end
+        value = value:match("^%s*(.-)%s*$")
+        if value ~= "" and #value <= 48 and not value:find("%c") then return value end
+    end
+    local plan = title(d.SubscriptionPackageName) or title(data.SubscriptionPackageName)
+        or title(d.PlanName) or title(d.PackageName) or title(d.SubscriptionName)
+    local w = scan_window("积分", left, total, "长期有效")
+    return scan_result({ w }, plan, credit(left) .. " / " .. credit(total) .. " 积分")
+end
+
+local function workbuddy_query(done)
+    local session = workbuddy_session()
+    if not session then return done(nil, "missing") end
+    local current = {}
+    local function fetch(s, retried)
+        local headers = { Authorization = "Bearer " .. s.a, ["X-User-Id"] = s.u,
+            ["Content-Type"] = "application/json" }
+        if s.d ~= "" then headers["X-Domain"] = s.d end
+        current.cancel = json_call(workbuddy_origin .. "/billing/meter/get-user-resource-summary",
+            headers, "POST", "{}", function(data, err)
+                if data and number(data.code) == 0 then
+                    local reading = workbuddy_reading(data)
+                    if reading then return done(reading) end
+                    return done(nil, "暂无读数")
+                end
+                -- 令牌过期时用官网返回的刷新令牌续期一次，失败才要求重新授权。
+                if not retried and s.r ~= "" then
+                    current.cancel = json_call(workbuddy_origin .. "/v2/plugin/auth/token/refresh",
+                        { ["X-Refresh-Token"] = s.r, ["Content-Type"] = "application/json" },
+                        "POST", "{}", function(answer)
+                            local d = object(object(answer).data)
+                            local token = header(d.accessToken)
+                            if not answer or number(answer.code) ~= 0 or not token then
+                                return done(nil, "请重新登录")
+                            end
+                            local next_session = { a = token, r = header(d.refreshToken) or s.r,
+                                u = s.u, d = header(d.domain) or s.d }
+                            workbuddy_store(next_session)
+                            fetch(next_session, true)
+                        end)
+                    return
+                end
+                done(nil, err or "请重新登录")
+            end)
+    end
+    fetch(session, false)
+    return function() if current.cancel then current.cancel() end end
 end
 
 local function poll_job(job, done)
@@ -252,6 +716,11 @@ local function cli(id, done)
 end
 
 local function query(id, account, done)
+    if scan_platform(id) then
+        if id == "dsh" then return dsh_query(done) end
+        if id == "trae" then return trae_query(done) end
+        return workbuddy_query(done)
+    end
     if account then
         local ok, key = pcall(island.secrets.get, account.key)
         return request(id, ok and key, done)
@@ -330,6 +799,9 @@ local function scan(id, page)
 end
 
 local function countdown(w, now, key)
+    if w.hint then
+        return ui.text(w.hint, { key = key, style = "caption", color = color.secondary, transition = "none" })
+    end
     local s = w.reset and w.reset - now
     -- 满额且没有启动重置窗口时，无需等待；已用过但缺少时间的窗口仍是未知。
     local label
@@ -364,9 +836,39 @@ local function card(row, wide, page, now)
         g:rect(1, 1, width - 2, 134, { corner = 22, color = g:radial_gradient(5, 0, width,
             {{0, src.tint .. "36"}, {1, src.tint .. "03"}}) })
     end)
+    -- 余额型卡片（DeepSeek Harness）：没有周期环，只展示余额、今日消耗和累计消耗。
+    if data.balance then
+        local heading = ui.hstack { spacing = 7, text(src.name, wide and "title" or "subtitle"),
+            data.plan and ui.text(data.plan, { style = "subtitle", color = color.secondary, frame = { w = "fill" } })
+                or ui.spacer(0),
+            ui.symbol("ChevronRight", { size = 13, color = color.secondary }) }
+        local function stat(label, value, style, tint)
+            return ui.vstack { align = "start", spacing = 0,
+                ui.text(label, { style = "caption", color = color.secondary }),
+                text(value or "—", style, value and tint or color.tertiary) }
+        end
+        local body
+        if wide then
+            body = ui.vstack { align = "start", spacing = 10, padding = { x = 18 }, frame = { w = "fill" },
+                heading,
+                ui.hstack { spacing = 34, frame = { w = "fill" },
+                    stat("余额", data.balance, "title", src.tint),
+                    stat("今日消耗", data.today, "title"),
+                    stat("累计消耗", data.total, "title") } }
+        else
+            body = ui.vstack { align = "start", spacing = 6, padding = { x = 14 }, frame = { w = "fill" },
+                heading,
+                stat("余额", data.balance, "title", src.tint),
+                ui.hstack { spacing = 18, frame = { w = "fill" },
+                    stat("今日消耗", data.today, "label"),
+                    stat("累计消耗", data.total, "label") } }
+        end
+        return ui.button(ui.zstack { glass, body }, function() scan(id, page) end,
+            { key = "show:" .. id, frame = { w = width, h = 136 }, accessible_name = "查看 " .. src.name .. " 详情" })
+    end
     local plan = data.plan
-    local subtitle = row.error or (data.expiry and "到期 " .. data.expiry)
-    -- 并排卡没有到期日时，第二行放套餐或模型名，让两张卡的标题和圆环保持对齐。
+    local subtitle = row.error or data.note or (data.expiry and "到期 " .. data.expiry)
+    -- 并排卡没有副标题时，第二行放套餐或模型名，让两张卡的标题和圆环保持对齐。
     if not wide and not subtitle then subtitle, plan = plan or data.main[1].model, nil end
     local title = ui.hstack { spacing = 7, text(src.name, "title"),
         plan and ui.text(plan, { style = "subtitle", color = color.secondary, frame = { w = "fill" } }) or ui.spacer(0),
@@ -433,20 +935,22 @@ local function detail(row, s)
         stop_scan()
         act:set { focus = false, stats = false, scanning = false }
     end, { key = "back:" .. row.id, accessible_name = "返回订阅", frame = { w = 38, h = 38 } })
+    local info = data.note or (data.expiry and "到期 " .. data.expiry)
+    if data.note and data.expiry then info = data.note .. " · 到期 " .. data.expiry end
     local center = ui.hstack { spacing = 10,
-        logo(row.id, 32),
-        p.titles(data.plan and src.name .. " · " .. data.plan or src.name, data.expiry and "到期 " .. data.expiry),
+        logo(row.id, 32), p.titles(data.plan and src.name .. " · " .. data.plan or src.name, info),
     }
     local count = #data.windows
     local lines = { spacing = count <= 3 and 10 or row.error and 2 or 5, align = "start", tokens(s) }
     if row.error then
         lines[2] = text(row.error, "subtitle", color.warning)
-    elseif count <= 3 then
+    elseif count > 0 and count <= 3 then
         lines[2] = ui.hstack { spacing = 8, text("周期", "caption", color.secondary), ui.spacer(0),
             text("剩余额度", "caption", color.secondary),
             right(100, text("重置倒计时", "caption", color.secondary)),
             right(66, text("重置时间", "caption", color.secondary)) }
     end
+    if data.detail then lines[#lines + 1] = text(data.detail, "caption", color.secondary) end
     for i, w in ipairs(data.windows) do
         local tint = window_tint(row, w)
         local label = w.model and w.model .. " · " .. w.label or w.label
@@ -522,30 +1026,45 @@ local function view(s)
     end
     local open, icons, pages = {}, { spacing = 6, frame = { w = "fit" } }, {}
     local focus = s.rows[s.focus]
-    -- 只有三个订阅都存在时才有第二组。收起和从详情返回时，先放回用户原来看到的卡组。
     local function add(key, page)
         if key == s.first then table.insert(pages, 1, page) else pages[#pages + 1] = page end
     end
+    -- 订阅两两成对共用一页：每页至多两张并排卡，最后落单的订阅独自占一张宽卡。
     for i, row in ipairs(summary) do
-        local id, page = row.id, i <= 2 and "overview" or row.id
+        local id = row.id
+        local page = i <= 2 and "overview" or summary[i % 2 == 1 and i or i - 1].id
         local key = "compact:" .. id
         open[key], open[key .. ":logo"] = page, page
-        local low = row.data.low
-        icons[i] = low and ring(low, row.error and color.tertiary or sources[id].tint,
-            22, 2, key, logo(id, 13, key .. ":logo")) or logo(id, 20, key)
+        local low, tint = row.data.low, row.error and color.tertiary or sources[id].tint
+        if low then
+            icons[i] = ring(low, tint, 22, 2, key, logo(id, 13, key .. ":logo"))
+        else
+            -- 余额类没有百分比环：胶囊只显示图标和金额。
+            icons[i] = row.data.note and ui.hstack { key = key, spacing = 4, frame = { w = "fit" },
+                logo(id, 18, key .. ":logo"),
+                text(row.data.note, "label", row.error and color.tertiary) } or logo(id, 20, key)
+        end
         if not focus and i % 2 == 1 then
             local second = summary[i + 1]
             add(page, ui.hstack { key = page, spacing = 12, card(row, not second, page, s.now),
                 second and card(second, false, page, s.now) })
         end
     end
-    local selected, trailing, money_icon = cash[1]
-    if selected then
-        local id, item = selected.id, selected.data and selected.data[1]
-        money_icon = logo(id, 20, "coin:" .. id)
-        open["coin:" .. id], open.amount = "wallets", "wallets"
-        trailing = ui.hstack { spacing = 5, frame = { w = "fit" }, money_icon,
-            text(item and item.value or "—", "label", selected.error and color.tertiary, "amount") }
+    -- 每个已检测到的余额平台都在胶囊上有自己的图标和数值，不能只显示第一个。
+    local trailing, coins = nil, {}
+    if #cash > 0 then
+        local groups = { spacing = 10, frame = { w = "fit" } }
+        for i, row in ipairs(cash) do
+            local id, item = row.id, row.data and row.data[1]
+            local icon = logo(id, 18, "coin:" .. id)
+            coins[#coins + 1] = icon
+            open["coin:" .. id] = "wallets"
+            local value = text(item and item.value or "—", "label",
+                row.error and color.tertiary, i == 1 and "amount" or "amount:" .. id)
+            open[i == 1 and "amount" or "amount:" .. id] = "wallets"
+            groups[#groups + 1] = ui.hstack { spacing = 4, frame = { w = "fit" }, icon, value }
+        end
+        trailing = ui.hstack(groups)
         if not focus then add("wallets", wallet(cash)) end
     end
     local leading, center, bottom
@@ -563,13 +1082,13 @@ local function view(s)
             text("登录本机客户端，或在设置中添加平台 API Key", "subtitle", color.secondary) }
     end
     local vertical = { spacing = 5, unpack(icons) }
-    if money_icon then vertical[#vertical + 1] = money_icon end
+    for _, icon in ipairs(coins) do vertical[#vertical + 1] = icon end
     local stamp = s.loading and "刷新中…" or s.stamp and (s.stamp .. " 更新")
     if not leading and stamp then leading = text(stamp, "subtitle", color.secondary) end
     return {
         compact = { leading = #icons > 0 and ui.hstack(icons) or trailing,
             trailing = #icons > 0 and trailing or nil, vertical = ui.vstack(vertical) },
-        minimal = icons[1] or money_icon,
+        minimal = icons[1] or coins[1],
         expanded = {
             size = "xl", background = background,
             -- 宿主默认居中左栏，右侧弹性留白让返回按钮和更新时间与正文左对齐。
@@ -644,9 +1163,7 @@ refresh = function()
     publish()
     if act.state.focus then scan(act.state.focus) end
     for _, a in ipairs(object(settings.wallets)) do
-        if type(a) == "table" and sources[a.platform] and sources[a.platform].env then
-            accounts[a.platform] = a
-        end
+        if type(a) == "table" and sources[a.platform] then accounts[a.platform] = a end
     end
     -- 每批都重新识别本机登录。先保留一个计数，避免同步的「未安装」提前结束整批。
     local pending = 1
@@ -690,6 +1207,7 @@ local function status(id)
     local row = rows[id]
     if not row then return batch and "正在识别…" or stamp and "未检测到" or "等待识别" end
     if row.error then return row.error end
+    if row.data.note then return row.data.note end
     if row.data.low then return "剩余 " .. percent(row.data.low) end
     return row.data[1].value
 end
@@ -719,8 +1237,169 @@ local accounts = f.entities {
     end,
 }
 
+-- WorkBuddy 官网授权：在本机订阅的 WorkBuddy 行下方内联登录和退出登录。
+-- 宿主不提供插件自动打开浏览器的接口，点登录后给出二维码和浏览器链接。
+local signin
+local signin_seq = 0
+
+local function signin_update()
+    if session and session:is_open() then session:set {} end
+end
+
+local function signin_stop()
+    local s = signin
+    signin = nil
+    if s then
+        if s.timer then s.timer:cancel() end
+        if s.cancel then s.cancel() end
+    end
+    return s
+end
+
+local function signin_fail(id, message)
+    if not signin or signin.id ~= id then return end
+    signin_stop()
+    signin = { error = message }
+    signin_update()
+end
+
+local function signin_call(s, url, headers, method, body, done)
+    if signin ~= s then return end
+    local opts = { url = url, headers = headers, follow_redirects = false,
+        timeout_ms = 10000, connect_timeout_ms = 4000, accept_encoding = "" }
+    if method then opts.method = method end
+    if body then opts.body = body end
+    local ok, cancel = pcall(http.request_async, opts, function(r)
+        if signin ~= s then return end
+        s.cancel = nil
+        if not r then return done(s, nil, nil) end
+        done(s, object(json.decode(r.body)), r.status)
+    end)
+    if ok and cancel then s.cancel = cancel else done(s, nil, nil) end
+end
+
+local function signin_poll(s)
+    if signin ~= s or s.busy then return end
+    if os.time() > s.deadline then return signin_fail(s.id, "登录超时，请重新登录") end
+    s.busy = true
+    local anonymous = { ["X-No-Authorization"] = "true", ["X-No-User-Id"] = "true", Accept = "application/json" }
+    signin_call(s, workbuddy_origin .. "/v2/plugin/auth/token?state=" .. s.token, anonymous, nil, nil,
+        function(s2, reply, status)
+            s2.busy = false
+            if signin ~= s2 then return end
+            if status ~= 200 or number(reply.code) == 11217 then
+                -- 未完成或暂时取不到回应时继续等待，超时由 deadline 判定。
+                s2.timer = s2.timer or island.after(2000, function()
+                    s2.timer = nil
+                    signin_poll(s2)
+                end)
+                return
+            end
+            if number(reply.code) ~= 0 then return signin_fail(s2.id, "登录失败或已过期，请重新登录") end
+            local auth = object(reply.data)
+            local token = header(auth.accessToken)
+            if not token then return signin_fail(s2.id, "官网没有返回登录凭据") end
+            signin_call(s2, workbuddy_origin .. "/v2/plugin/accounts",
+                { Authorization = "Bearer " .. token, ["X-Domain"] = header(auth.domain) or "",
+                    Accept = "application/json" }, nil, nil, function(s3, accounts, code)
+                    if code ~= 200 then return signin_fail(s3.id, "登录失败或已过期，请重新登录") end
+                    local uid
+                    for _, entry in ipairs(object(object(accounts.data).accounts)) do
+                        local row = object(entry)
+                        if not row.enterpriseId and row.isCurrentOneIdEnterprise ~= true
+                            and header(row.uid) then uid = header(row.uid); break end
+                    end
+                    if not uid then return signin_fail(s3.id, "请使用 WorkBuddy 个人账号登录") end
+                    local saved, why = workbuddy_store { a = token, r = header(auth.refreshToken) or "",
+                        u = uid, d = header(auth.domain) or "" }
+                    if not saved then return signin_fail(s3.id, workbuddy_store_error(why)) end
+                    signin_stop()
+                    signin_update()
+                    apply_settings()
+                end)
+        end)
+end
+
+local function signin_start()
+    signin_stop()
+    signin_seq = signin_seq + 1
+    local s = { id = signin_seq, stage = "state" }
+    signin = s
+    signin_update()
+    local anonymous = { ["X-No-Authorization"] = "true", ["X-No-User-Id"] = "true",
+        Accept = "application/json", ["Content-Type"] = "application/json" }
+    signin_call(s, workbuddy_origin .. "/v2/plugin/auth/state?platform=brimdeck", anonymous, "POST", "{}",
+        function(s2, answer, status)
+            if status ~= 200 or number(answer.code) ~= 0 then
+                return signin_fail(s2.id, "无法开始登录，请稍后重试")
+            end
+            local d = object(answer.data)
+            local token, link = header(d.state), header(d.authUrl)
+            -- 只接受官网自己的登录地址，state 必须与本次申请一致。
+            if not token or not link or not link:match("^https://www%.workbuddy%.cn/login%?")
+                or not link:find("state=" .. token, 1, true) then
+                return signin_fail(s2.id, "官网返回的登录地址无效")
+            end
+            s2.stage, s2.token, s2.link, s2.deadline = "wait", token, link, os.time() + 600
+            local ok, opened = pcall(quota.open_url, link)
+            s2.open_failed = not (ok and opened)
+            s2.timer = island.after(2000, function()
+                s2.timer = nil
+                signin_poll(s2)
+            end)
+            signin_update()
+        end)
+end
+
+local function signin_cancel()
+    signin_stop()
+    signin_update()
+end
+
+local function workbuddy_logout()
+    signin_stop()
+    if not workbuddy_clear() then
+        signin = { error = "无法清除登录凭据，请重试" }
+    end
+    apply_settings()
+    signin_update()
+end
+
+local function workbuddy_login_nodes()
+    local signed = workbuddy_session() ~= nil
+    local children = {}
+    local description, action
+    if signin and signin.stage == "state" then
+        description = "正在获取 WorkBuddy 登录链接…"
+        action = prefs.action { label = "取消登录", style = "secondary", on_click = signin_cancel }
+    elseif signin and signin.stage == "wait" then
+        description = signin.open_failed
+            and "无法自动打开浏览器，请点下方链接在浏览器打开或用手机扫码（10 分钟内有效）。"
+            or "等待在浏览器中完成 WorkBuddy 授权（10 分钟内有效）。"
+        action = prefs.action { label = "取消登录", style = "secondary", on_click = signin_cancel }
+    elseif signin and signin.error then
+        description = signin.error
+        action = prefs.action { label = "重新登录", style = "primary", on_click = signin_start }
+    elseif signed then
+        description = "已登录 WorkBuddy 官网，凭据加密保存在本机。"
+        action = prefs.action { label = "退出登录", style = "secondary", on_click = workbuddy_logout }
+    else
+        description = "未登录。点「登录」生成官网授权页，再在浏览器打开或手机扫码完成登录。"
+        action = prefs.action { label = "登录", style = "primary", on_click = signin_start }
+    end
+    -- 浏览器已打开时页面只保留等待状态；自动打开失败才显示链接和二维码兜底。
+    if signin and signin.stage == "wait" and signin.open_failed and signin.link then
+        children[#children + 1] = prefs.qrcode { value = signin.link, alt = "WorkBuddy 扫码登录" }
+        children[#children + 1] = prefs.link { label = "在浏览器中打开 WorkBuddy 登录页", url = signin.link }
+    end
+    children[#children + 1] = prefs.action_group { actions = { action } }
+    -- 详情节点由宿主提供展开/收起箭头，状态说明和操作按钮一并折叠。
+    return { prefs.detail { title = "WorkBuddy 官网登录", description = description, children = children } }
+end
+
 local mount = f.page {
     close = function()
+        signin_stop()
         session = nil
         if not presentation and batch then stop(); publish() end
     end,
@@ -730,10 +1409,15 @@ local mount = f.page {
             for _, id in ipairs(plans) do
                 items[#items + 1] = prefs.setting { key = id }
                 if ctx.settings[id] then found[#found + 1] = sources[id].name .. " " .. status(id) end
+                -- WorkBuddy 的登录与退出紧跟在它的开关下方。
+                if id == "workbuddy" then
+                    for _, node in ipairs(workbuddy_login_nodes()) do items[#items + 1] = node end
+                end
             end
             return prefs.section { title = "本机订阅", description = table.concat(found, "   "),
-                actions = { prefs.action { label = "刷新", icon = "Refresh", loading = batch ~= nil, on_click = refresh } },
-                children = items }
+                actions = {
+                    prefs.action { label = "刷新", icon = "Refresh", loading = batch ~= nil, on_click = refresh },
+                }, children = items }
         end,
         accounts,
         function()
@@ -791,4 +1475,4 @@ island.on("presentation", function(id, mode)
     if mode then schedule() end
 end)
 island.on("settings", apply_settings)
-island.on("unload", stop)
+island.on("unload", function() signin_stop(); stop() end)

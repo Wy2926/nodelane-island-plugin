@@ -39,6 +39,9 @@ local time, now = os.time, 1800000000 - 3601
 os.time = function(t) if t then return time(t) end return now end
 native.codex_token = function() return nil, "missing" end
 native.claude_token = function() return "login", "Max 5x" end
+-- 联测不访问本机 dsh / TRAE 登录，也不触发官网授权。
+native.dsh_token = function() return nil, "missing" end
+native.trae_token = function() return nil, "missing" end
 local function job(id, body)
     assert(not jobs[id])
     jobs[id] = true
@@ -163,7 +166,16 @@ fn fixture(settings: &str) -> Fixture {
     let root = f.dir.join("plugins");
     fs::create_dir_all(root.join("quota.store/logos")).unwrap();
     for name in [
-        "codex", "claude", "agy", "deepseek", "kimi", "stepfun", "mimo",
+        "codex",
+        "claude",
+        "agy",
+        "deepseek",
+        "kimi",
+        "stepfun",
+        "mimo",
+        "dsh",
+        "trae",
+        "workbuddy",
     ] {
         let file = format!("quota.store/logos/{name}.png");
         fs::copy(format!("../../plugins/{file}"), root.join(file)).unwrap();

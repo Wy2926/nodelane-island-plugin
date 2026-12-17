@@ -1,6 +1,6 @@
 # AI 额度
 
-在本机登录 Codex、Claude Code 或 Antigravity，显示灵动岛时会自动识别。一个订阅独占一张宽卡，多个订阅每页最多两张。点齿轮可关闭某个来源或查看查询失败的原因。
+在本机登录 Codex、Claude Code、Antigravity、DeepSeek Harness、TRAE CN 或 WorkBuddy，显示灵动岛时会自动识别。订阅两两并排共用一页（第一页固定叫总览页），每页最多两张卡片，最后落单的订阅独自占一张宽卡。点齿轮可关闭某个来源或查看查询失败的原因。
 
 ![Antigravity 的 Gemini 5 小时和周限额，示例数据](plugin-quota-single.png)
 
@@ -10,7 +10,7 @@
 
 Antigravity 卡片只显示 Gemini 的 5 小时和周限额。缺少某个周期时隐藏对应的环，两个周期都缺少时隐藏卡片。胶囊取 Gemini 各周期中最低的剩余比例。Claude/GPT 等其他模型组可在详情中查看。
 
-Codex 优先使用本机的 ChatGPT 登录查询额度，无需另装 CLI 或填写 API Key。无法读取登录文件或直接查询失败时，会尝试本机 `codex app-server`。如果已识别登录但暂时查不到额度，卡片会显示原因，点右上角刷新即可重试。仅使用 OpenAI API Key 登录不代表有 ChatGPT 订阅。
+Codex 优先使用本机的 ChatGPT 登录查询额度，无需另装 CLI 或填写 API Key。查询先经当前用户的 Windows 系统代理（若已启用），代理传输失败时再直连重试一次，避免 `chatgpt.com` 直连超时；无法读取登录文件或直接查询失败时还会尝试本机 `codex app-server`。如果已识别登录但暂时查不到额度，卡片会显示原因，点右上角刷新即可重试。仅使用 OpenAI API Key 登录不代表有 ChatGPT 订阅。
 
 套餐和到期时间只在自动识别到时显示。Codex 只显示匹配当前账户和套餐的订阅到期时间。Antigravity 使用本机 CLI。Claude Code 使用当前登录查询用量，令牌失效时需重新登录。
 
@@ -26,7 +26,7 @@ Token 总数、输入和输出均按千（K）、百万（M）、十亿（B）�
 
 ## 添加余额
 
-点「账户余额 → 添加平台」，选择平台、粘贴 API Key，点「保存」。默认选中 DeepSeek。每个平台可保存一个账户，密钥写入 Windows 凭据库，配置只保留槽名。
+点「账户余额 → 添加平台」，选择平台、粘贴 API Key，点「保存」。默认选中 DeepSeek。每个平台可保存一个账户，密钥写入 Windows 凭据库，配置只保留槽名。这里只列出手动填写 API Key 的四个平台；DeepSeek Harness、TRAE CN 和 WorkBuddy 属于[本机订阅](#扫描本机登录与官网授权)，不在余额平台列表里重复显示。
 
 已在宿主进程环境中设置以下变量时可以直接查看。手填账户优先，停用后也不会回退到环境变量。关闭「自动识别环境变量中的平台密钥」可只用手填账户。
 
@@ -41,12 +41,28 @@ Token 总数、输入和输出均按千（K）、百万（M）、十亿（B）�
 
 ![四个平台的余额共用一张钱包卡，示例数据](plugin-quota-wallet.png)
 
+## 扫描本机登录与官网授权
+
+**DeepSeek Harness**、**TRAE CN** 和 **WorkBuddy** 属于「本机订阅」，各有一张独立卡片和详情页，不需要填写 API Key，也不出现在「添加平台」列表里。在设置「本机订阅」中各有开关，默认开启时会自动识别。TRAE CN 和 WorkBuddy 显示积分占比的环、剩余 / 总积分、档位与到期；DeepSeek Harness 只有账户余额，没有周期限额，不画百分比环，卡片显示**余额、今日消耗、累计消耗**（今日消耗取平台当月逐日费用接口中今天的合计，累计消耗取账户汇总的累计费用；该费用接口失败时仍显示余额与累计消耗），胶囊上是图标加余额。三者都不统计本机 Token。
+
+| 平台 | 登录来源 | 显示的额度 |
+| --- | --- | --- |
+| DeepSeek Harness | `DSH_HOME` 或 `%USERPROFILE%\.dsh\.credentials.yaml` 的账户授权；未登录账户时用 Models 页保存的 API Key | 余额、今日消耗、累计消耗（无百分比环），详情含现金、赠金、累计消费；API Key 只能显示充值与赠送余额，今日和累计消耗为「—」 |
+| TRAE CN | `%APPDATA%` 下 TRAE / TRAE SOLO 或 CN 版的 `User\globalStorage\storage.json` | 剩余积分 / 总积分、订阅档位（Ultra、Pro+、Pro、Lite、Express、Free，未知时用客户端套餐名）和最早到期时间；国际版显示美元套餐额度 |
+| WorkBuddy | 在「WorkBuddy 官网登录」中扫码或打开链接，在官网完成一次授权 | 剩余积分 / 总积分与订阅档位（官网返回的套餐名，如体验版、Free） |
+
+DeepSeek Harness 的桌面端和 `npx @deepseek-ai/dsh web` 共用数据目录，登录任意一个即可。TRAE 的登录由客户端自己保存，插件只解密读取、不续期也不改写，过期时打开客户端重新登录；SaaS 团队账号不提供个人额度接口。
+
+WorkBuddy 桌面端的登录是加密的，插件不读取它；在设置「本机订阅」的 WorkBuddy 开关下方展开「WorkBuddy 官网登录」区（可点右侧箭头收起或再展开），点「登录」后插件向官网申请一次插件授权并直接用系统默认浏览器打开登录页，该区只显示等待状态和「取消登录」。浏览器未能自动打开时才显示二维码和「在浏览器中打开 WorkBuddy 登录页」链接兜底。在 10 分钟内完成授权后自动变为已登录；登录凭据存在 Windows 凭据库中（超过单槽 2560 字节时按 1800 字节分片保存），过期时自动续期一次。点「退出登录」可清除本机登录。
+
+二维码和链接都指向 `www.workbuddy.cn/login`。令牌只在内存中使用，只发往对应平台的固定官方 HTTPS 地址，不跟随重定向，也不进入设置、页面、日志或预览。找不到本机登录时对应平台不会占一张卡；登录失效时只显示原因，不编造额度。
+
 ## 切换与刷新
 
 点胶囊上的圆环直达对应订阅所在页，点金额直达钱包。滚轮、上下拖动或 PageUp / PageDown 可翻页。普通展开和重启会恢复上次手动翻到的页。直达和打开详情不覆盖记忆。只有一页时隐藏页码。
 
 显示期间每 5 分钟刷新，展开时到达重置时间会再查一次，也可点右上角手动刷新。直接打开插件设置时，若尚未识别或读数已过期，也会查询一次。重置时间与订阅到期时间分别显示。查询失败会标明原因，已有的上次读数变灰。隐藏时停止自动查询。预览只用示例数据。
 
-平台识别与接口解析参考 [CodexBar](https://github.com/steipete/CodexBar) 和 [CC Switch](https://github.com/farion1231/cc-switch)。平台标识取自上述项目及 [Lobe Icons](https://github.com/lobehub/lobe-icons)。
+平台识别与接口解析参考 [CodexBar](https://github.com/steipete/CodexBar)、[CC Switch](https://github.com/farion1231/cc-switch) 和 [BrimDeck](https://github.com/MoFeng2223/BrimDeck)。平台标识取自上述项目及 [Lobe Icons](https://github.com/lobehub/lobe-icons)。
 
 [发行插件](plugins.md) · [本机 AI 订阅](../modules/http.md#本机-ai-订阅)

@@ -31,9 +31,29 @@ function quota.codex_token() end
 ---@return string? token, string? plan_or_error
 function quota.claude_token() end
 
+---只读 DeepSeek Harness 的账户授权与 Models 页保存的 API Key；两者都可能为空串。
+---授权只在签发来源为公开平台时返回，令牌仅用于该平台固定地址。
+---@return string? grant, string? api_key_or_error
+function quota.dsh_token() end
+
+---只读 TRAE / TRAE CN 在本机保存的登录，按文件更新时间取最新的有效登录。
+---返回访问令牌与版本（cn 或 intl），失败返回 nil 和错误码；不续期、不改写登录文件。
+---@return string? token, "cn"|"intl"|nil edition_or_error
+function quota.trae_token() end
+
+---用系统默认浏览器打开 WorkBuddy 官网登录页；只接受 https://www.workbuddy.cn/login? 开头的地址。
+---@param url string
+---@return 1|nil ok, "invalid"|"unavailable"|nil err
+function quota.open_url(url) end
+
+---读取当前用户的 Windows 系统代理（Internet Settings 的显式代理，不执行 PAC）。
+---未启用、无效或只配置 PAC 时返回空串。
+---@return string proxy
+function quota.system_proxy() end
+
 ---读取或保存手动翻到的页根 Key。没有有效记录时无返回值。
----@param key? "overview"|"agy"|"wallets"
----@return "overview"|"agy"|"wallets"|nil key, "invalid"|"unavailable"|nil err
+---@param key? "overview"|"agy"|"dsh"|"trae"|"workbuddy"|"wallets"
+---@return "overview"|"agy"|"dsh"|"trae"|"workbuddy"|"wallets"|nil key, "invalid"|"unavailable"|nil err
 function quota.page(key) end
 
 return quota
