@@ -228,6 +228,7 @@ end
 
 local function append(data, w, aside)
     if not w.left or w.left < 0 or w.left > 1 then return end
+    w.external = true
     table.insert(data.windows, w)
     if aside then return end
     if #data.main < 2 then table.insert(data.main, w) end
@@ -309,7 +310,7 @@ local function cached(a)
             append(data, item, aside)
         end
     end
-    if waiting then problem = problem or "重置后未读取" end
+    if waiting then problem = "重置后未读取" end
     if type(a.balance) == "string" and #a.balance <= 32 and not a.balance:find("%c") and a.balance:find("%d") then
         data.balance = a.balance
     end
@@ -441,14 +442,12 @@ end
 -- pin 留在凭据库。卡片、作用域和分页键都只使用本机生成的随机 ID。
 local function selected(settings)
     local links, blocked = {}, {}
-    if settings.magpie then
-        for _, a in ipairs(object(settings.linked)) do
-            if type(a) == "table" and type(a.id) == "string" and type(a.provider) == "string"
-                and a.enabled and not muted(settings, a.provider) then
-                local peer = equivalent[a.provider]
-                if peer then blocked[peer] = true end
-                table.insert(links, a)
-            end
+    for _, a in ipairs(object(settings.linked)) do
+        if type(a) == "table" and type(a.id) == "string" and type(a.provider) == "string" and a.enabled then
+            -- 暂停缓存源或平台也不能静默恢复对应 CLI 和密钥请求。
+            local peer = equivalent[a.provider]
+            if peer then blocked[peer] = true end
+            if settings.magpie and not muted(settings, a.provider) then table.insert(links, a) end
         end
     end
     return links, blocked
@@ -525,7 +524,7 @@ local function countdown(w, now, key)
     local s = w.reset and w.reset - now
     -- 满额且没有启动重置窗口时，无需等待；已用过但缺少时间的窗口仍是未知。
     local label
-    if not s then label = w.left == 1 and "无需重置" or "重置时间未知"
+    if not s then label = w.left == 1 and not w.external and "无需重置" or "重置时间未知"
     elseif s <= 0 then label = "等待重置"
     elseif s >= 86400 then
         label = string.format("%d天 %02d:%02d 后重置", s / 86400, s / 3600 % 24, s / 60 % 60)
@@ -654,7 +653,7 @@ local function detail(row, s)
             lines[#lines + 1] = ui.button(text("查看更多周期", "caption"), function()
                 act:set { offset = start + 3 <= #data.windows and start + 3 or 1 }
             end, { key = "more:" .. row.id })
-        elseif data.main[1] and data.main[1].points then
+        elseif src.cache and data.main[1] and data.main[1].points then
             local w = data.main[1]
             local expiry = w.expires and os.date("%m/%d %H:%M", w.expires) or "未知"
             lines[#lines + 1] = text("最近到期 " .. (w.expiring or "未知") .. " · " .. expiry ..
@@ -794,7 +793,7 @@ local function view(s)
     end
     local vertical = { spacing = 5, unpack(icons) }
     if money_icon then vertical[#vertical + 1] = money_icon end
-    local stamp = s.loading and "刷新中…" or s.stamp and (s.stamp .. " 更新")
+    local stamp = s.loading and "刷新中…" or s.stamp and (s.stamp .. " 读取")
     if not leading and stamp then leading = text(stamp, "subtitle", color.secondary) end
     if groups > 1 and not focus then
         leading = ui.button(text("切换账号组 " .. group .. "/" .. groups, "subtitle"), function()
@@ -973,8 +972,8 @@ local function apply_settings()
     -- 切为手动时保留可见读数，换密钥、换端口或关停后立即清除。
     for id, row in pairs(rows) do
         local src, account = sources[id], active[id]
-        if not settings.sync or not src or not src.cache and not account
-            or src.cache and row.port ~= settings.port
+        if not settings.sync or not src or (not src.cache and not account)
+            or (src.cache and row.port ~= settings.port)
             or row.slot ~= (type(account) == "table" and account.key or nil) then
             rows[id] = nil
         end
@@ -1014,7 +1013,9 @@ local accounts = f.entities {
     },
     item = function(v)
         local src = sources[v.platform]
-        return { title = src and src.name or "未知平台", subtitle = v.enabled == false and "已停用" or status(v.platform) }
+        local _, blocked = selected(island.settings)
+        return { title = src and src.name or "未知平台", subtitle = v.enabled == false and "已停用"
+            or blocked[v.platform] and "缓存优先" or status(v.platform) }
     end,
 }
 
@@ -1147,7 +1148,8 @@ local mount = f.page {
                 if ctx.settings[id] then found[#found + 1] = sources[id].name .. " " .. (blocked[id] and "缓存优先" or status(id)) end
             end
             return prefs.section { title = "本机订阅", description = table.concat(found, "   "),
-                actions = { prefs.action { label = "刷新", icon = "Refresh", loading = batch ~= nil, disabled = not ctx.settings.sync, on_click = manual } },
+                actions = { prefs.action { label = "刷新", icon = "Refresh", loading = batch ~= nil,
+                    disabled = not ctx.settings.sync, on_click = manual } },
                 children = items }
         end,
         accounts,
@@ -1172,6 +1174,13 @@ island.preferences { mount = function(ctx)
     local commit = ctx.config.commit
     ctx.config.commit = function(draft)
         local before = ctx.settings.wallets
+        for _, a in ipairs(object(draft.settings.wallets)) do
+            if object(sources[a.platform]).direct then
+                local existing = false
+                for _, old in ipairs(before) do if a.id == old.id then existing = true end end
+                if not existing then a.enabled = false end
+            end
+        end
         commit(draft)
         for _, a in ipairs(before) do
             if draft.secrets and draft.secrets[a.key] then

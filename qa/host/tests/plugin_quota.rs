@@ -88,10 +88,23 @@ local expected = {
     ["https://api.moonshot.cn/v1/users/me/balance"] = "kimi",
     ["https://api.stepfun.com/v1/accounts"] = "stepfun",
     ["https://api.xiaomimimo.com/v1/platform/balance"] = "mimo",
+    ["https://token-plan-cn.xiaomimimo.com/v1/platform/token_plan"] = "tp-test",
+    ["https://open.bigmodel.cn/api/monitor/usage/quota/limit"] = "glm",
+    ["https://api.minimax.cn/v1/token_plan/remains"] = "minimax",
 }
 island.on("step", function(mode)
     if mode == "idle" then
         assert(not next(jobs) and not next(polls) and not next(pending) and not timer and not tick)
+    elseif mode == "domestic" then
+        pending["tp-test"]({status=200, body=[[{"object":"token_plan","quota":{"total_credits":200,"remaining_credits":130},"period":{"end_at":"2027-02-15 08:00:00"}}]]})
+        pending.glm({status=200, body=[[{"data":{"limits":[{"type":"TOKENS_LIMIT","percentage":26}]}}]]})
+        pending.minimax({status=200, body=[[{"model_remains":[{"current_interval_total_count":100,"current_interval_usage_count":75,"current_interval_remaining_percent":25}]}]]})
+        assert(not next(pending))
+    elseif mode == "unread" then
+        pending.cache({status=200, body=[[{"object":"list","data":[
+            {"provider":"antigravity","pin":"first","windows":[{"name":"5 hours","remaining":100,"notReadSince":"2027-01-15T08:00:00Z"}]}
+        ]}]]})
+        assert(not next(jobs))
     elseif mode == "cache" then
         assert(not next(jobs))
         pending.cache({status=200, body=[[{"object":"list","data":[
@@ -157,7 +170,7 @@ return { request_async = function(opts, callback)
         return function() pending.cache = nil end
     end
     local id = assert(expected[opts.url])
-    assert(not opts.follow_redirects and opts.headers.Authorization == "Bearer " .. id)
+    assert(not opts.follow_redirects and opts.headers.Authorization == (id == "glm" and id or "Bearer " .. id))
     if id == "desktop" then assert(opts.headers["ChatGPT-Account-Id"] == "current") end
     if id == "login" then assert(opts.headers["anthropic-beta"] == "oauth-2025-04-20") end
     assert(not pending[id])
@@ -361,6 +374,52 @@ fn subscriptions_wallets_remember_page_and_cancel() {
     assert!(only_plans.views.compact_trailing.is_none());
     click(&host, &expanded(&only_plans), "刷新额度与余额");
     step(&host, "sync");
+    assert_eq!(host.unload("quota"), UnloadResult::Exited);
+}
+
+#[test]
+fn domestic_plans_have_separate_credentials_and_remaining_semantics() {
+    let f = fixture(
+        r#"
+codex=false
+claude=false
+agy=false
+environment=false
+wallets=[
+  {id="a", platform="mimoplan", key="tp-test", enabled=true},
+  {id="b", platform="glm", key="glm", enabled=true},
+  {id="c", platform="minimax", key="minimax", enabled=true},
+  {id="d", platform="mimo", key="mimo", enabled=false}
+]
+"#,
+    );
+    let mut host = f.start();
+    present(&host, Some(Presentation::Expanded));
+    let v = view_after(&host, "domestic");
+    for label in ["剩余 130 积分", "65%", "74%", "25%"] {
+        assert!(has(&v, label), "缺少 {label}");
+    }
+    assert_eq!(host.unload("quota"), UnloadResult::Exited);
+}
+
+#[test]
+fn cache_reset_and_source_pause_never_fall_back_to_cli() {
+    let f = fixture(
+        r#"
+codex=false
+claude=false
+environment=false
+magpie=true
+linked=[{id="one", provider="antigravity", slot="first", enabled=true}]
+"#,
+    );
+    let mut host = f.start();
+    present(&host, Some(Presentation::Expanded));
+    let v = view_after(&host, "unread");
+    assert!(has(&v, "重置后未读取") && !has(&v, "100%"));
+    change(&mut host, "magpie=false".parse().unwrap());
+    present(&host, None);
+    step(&host, "idle");
     assert_eq!(host.unload("quota"), UnloadResult::Exited);
 }
 
