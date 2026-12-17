@@ -2,8 +2,8 @@
 ==IslandPlugin==
 @id          quota
 @name        AI 额度
-@description 自动识别 Codex、Claude Code 和 Antigravity，分卡查看订阅限额、重置倒计时和本机 Token 用量，查询 DeepSeek、Kimi、阶跃星辰和小米 MiMo 余额
-@version     0.2.4
+@description 订阅、积分与余额，可选读取本机 Magpie 缓存，按平台和账号控制同步
+@version     0.3.0
 @author      NodeLane
 @api         1
 @min_host    0.4.4
@@ -11,6 +11,17 @@
 ==/IslandPlugin==
 
 ==Settings==
+sync = { type = "toggle", label = "启用额度同步", default = true }
+automatic = { type = "toggle", label = "可见时自动刷新", default = true }
+background_cli = { type = "toggle", label = "允许自动刷新启动 CLI（Antigravity、Codex 回退）", default = true }
+magpie = { type = "toggle", label = "读取本机 Magpie 缓存", default = false }
+port = { type = "number", label = "127.0.0.1 端口", default = 3425, min = 1, max = 65535, step = 1 }
+linked = { type = "custom", label = "缓存账号", default = [] }
+muted = { type = "custom", label = "暂停的缓存平台", default = [] }
+env_deepseek = { type = "toggle", label = "DeepSeek", default = true }
+env_kimi = { type = "toggle", label = "Kimi", default = true }
+env_stepfun = { type = "toggle", label = "阶跃星辰", default = true }
+env_mimo = { type = "toggle", label = "小米 MiMo", default = true }
 codex = { type = "toggle", label = "Codex", default = true }
 claude = { type = "toggle", label = "Claude Code", default = true }
 agy = { type = "toggle", label = "Antigravity", default = true }
@@ -19,16 +30,23 @@ wallets = { type = "custom", label = "账户余额", default = [] }
 ==/Settings==
 
 ==Channels==
-usage = { kind = "activity", label = "额度与余额", resident = "always", description = "点订阅卡看各周期、重置时间和本机 Token 用量，点金额查看余额。显示期间每 5 分钟刷新。" }
+usage = { kind = "activity", label = "额度与余额", resident = "always", description = "点订阅卡看各周期、重置时间和本机 Token 用量，点金额查看余额。自动刷新可关闭，Magpie 只重读缓存。" }
 ==/Channels==
 ]]
 local http, json, quota = require "island.http", require "island.json", require "island.quota"
 local ui, p, f, prefs = island.ui, require "island.presentation", require "island.forms", island.prefs
 local color = p.color
 local pink, lime, aqua = "#FF376B", "#ACF538", "#35DFF6"
-local plans = { "codex", "claude", "agy" }
+local native = { "codex", "claude", "agy" }
+local plans = { unpack(native) }
 local wallets = { "deepseek", "kimi", "stepfun", "mimo" }
 local sources = {
+    mimoplan = { name = "MiMo 套餐", direct = true, tint = "#FF8537", logo = "mimo",
+        url = "https://token-plan-cn.xiaomimimo.com/v1/platform/token_plan" },
+    glm = { name = "GLM 套餐", direct = true, tint = "#507BFF",
+        url = "https://open.bigmodel.cn/api/monitor/usage/quota/limit" },
+    minimax = { name = "MiniMax", direct = true, tint = pink,
+        url = "https://api.minimax.cn/v1/token_plan/remains" },
     codex = { name = "Codex", tint = pink, url = "https://chatgpt.com/backend-api/wham/usage" },
     claude = { name = "Claude", tint = lime, url = "https://api.anthropic.com/api/oauth/usage" },
     agy = { name = "Antigravity", tint = aqua },
@@ -203,9 +221,123 @@ local function balance(id, data)
     if #amounts > 0 then return amounts end
 end
 
+-- 独立套餐与按量钱包分开。仅用有效的剩余比例画环，明细保留各自单位。
+local function allowance()
+    return { main = {}, windows = {} }
+end
+
+local function append(data, w, aside)
+    if not w.left or w.left < 0 or w.left > 1 then return end
+    table.insert(data.windows, w)
+    if aside then return end
+    if #data.main < 2 then table.insert(data.main, w) end
+    if not data.low or w.left < data.low.left then data.low = w end
+end
+
+local function epoch(v)
+    local t = number(v)
+    if t and t > 1e12 then t = t / 1000 end
+    return timestamp(t or v)
+end
+
+local function direct_plan(id, body)
+    local data = allowance()
+    if id == "mimoplan" then
+        local q, finish = object(body.quota), object(body.period).end_at
+        local total, left = number(q.total_credits), number(q.remaining_credits)
+        if body.object == "token_plan" and total and total > 0 and left then
+            if type(finish) == "string" and finish:find(" ") then finish = finish:gsub(" ", "T") .. "Z" end
+            append(data, { label = "积分", points = left, left = left / total, reset = epoch(finish) })
+        end
+    elseif id == "glm" and body.success ~= false then
+        for _, entry in ipairs(object(object(body.data).limits)) do
+            local w = object(entry)
+            local label = ({ TOKENS_LIMIT = "Token", TIME_LIMIT = "工具" })[w.type]
+            if label then
+                append(data, { label = label, left = remaining(w.percentage), reset = epoch(w.nextResetTime) })
+            end
+        end
+    elseif id == "minimax" and (object(body.base_resp).status_code or 0) == 0 then
+        for _, entry in ipairs(object(body.model_remains)) do
+            local w = object(entry)
+            local function period(key, label, reset)
+                local prefix = "current_" .. key
+                local pct = number(w[prefix .. "_remaining_percent"])
+                local total, count = number(w[prefix .. "_total_count"]), number(w[prefix .. "_usage_count"])
+                -- 旧版 usage_count 表示剩余次数。新版优先采用明确的剩余百分比。
+                local fraction = pct and pct / 100 or (total and total > 0 and count and count / total)
+                if total ~= 0 then
+                    append(data, { label = label, model = plan_name(w.model_name), left = fraction, reset = epoch(reset) })
+                end
+            end
+            period("interval", "当前周期", w.end_time)
+            period("weekly", "周限额", w.weekly_end_time)
+        end
+    end
+    if data.low then return data end
+end
+
+local labels = { ["Credits"] = "积分", ["Extra credits"] = "额外积分", ["Total credits"] = "总积分",
+    ["5 hours"] = "5 小时", ["7 days"] = "周限额", ["Add-on credits"] = "加量积分" }
+
+local function cached(a)
+    if not a then return nil, "缓存中未找到" end
+    local data, waiting = allowance()
+    data.read = timestamp(a.asOf) or timestamp(a.readAt)
+    local problem = a.error and "平台异常" or a.readError and "读取失败" or a.asOf and "上次读数" or nil
+    local total
+    for _, v in ipairs(object(a.windows)) do
+        if object(v).name == "Total credits" then total = true end
+    end
+    for _, v in ipairs(object(a.windows)) do
+        local w = object(v)
+        local pct = number(w.remaining)
+        if w.notReadSince then
+            waiting = true
+        elseif pct and not w.text and not w.unlimited and w.balance == nil then
+            local item = { label = labels[w.name] or plan_name(w.name) or "额度", left = pct / 100,
+                reset = timestamp(w.resetsAt), expires = timestamp(w.runsOutAt),
+                expiring = number(w.runsOut), kept = number(w.outlasts) }
+            local limit, used = number(w.limit), number(w.amount)
+            if w.unit == "credits" and limit and used and used >= 0 and limit >= used then
+                item.points = limit - used
+            end
+            local aside = w.aside
+            if a.provider == "workbuddy" then
+                aside = total and w.name ~= "Total credits" or not total and w.name ~= "Credits"
+            end
+            append(data, item, aside)
+        end
+    end
+    if waiting then problem = problem or "重置后未读取" end
+    if type(a.balance) == "string" and #a.balance <= 32 and not a.balance:find("%c") and a.balance:find("%d") then
+        data.balance = a.balance
+    end
+    if data.low or data.balance then return data, problem end
+    return nil, problem or "暂无缓存读数"
+end
+
+local function read_cache(done)
+    local port = number(island.settings.port)
+    if not port or port % 1 ~= 0 or port < 1 or port > 65535 then return done(nil, "请检查端口") end
+    local ok, cancel = pcall(http.request_async, {
+        url = "http://127.0.0.1:" .. port .. "/v1/magpie/quotas?kept=1&holds=0",
+        proxy = "", follow_redirects = false, timeout_ms = 2500, connect_timeout_ms = 800,
+    }, function(r)
+        if not r or r.status ~= 200 then return done(nil, "Magpie 离线") end
+        local body = object(json.decode(r.body))
+        if body.object ~= "list" or type(body.data) ~= "table" then return done(nil, "缓存格式异常") end
+        done(body.data)
+    end)
+    if ok and cancel then return cancel end
+    done(nil, "无法连接 Magpie")
+end
+
 local function request(id, key, done, login)
     if type(key) ~= "string" or not key:match("^[!-~]+$") then return done(nil, "请检查密钥") end
     local headers = { Authorization = "Bearer " .. key, Accept = "application/json" }
+    if id == "mimoplan" and not key:match("^tp%-") then return done(nil, "请使用 tp- 套餐密钥") end
+    if id == "glm" then headers.Authorization = key end
     if id == "codex" then headers["ChatGPT-Account-Id"] = login.account end
     if id == "claude" then headers["anthropic-beta"] = "oauth-2025-04-20" end
     -- 密钥只发给选中平台的固定官方地址，不跟随跳转，也不回显服务端错误正文。
@@ -220,6 +352,7 @@ local function request(id, key, done, login)
         if r.status == 429 then return done(nil, "请求过于频繁", 429) end
         if r.status ~= 200 then return done(nil, "查询失败") end
         local data = object(json.decode(r.body))
+        if sources[id].direct then return done(direct_plan(id, data)) end
         if not login then return done(balance(id, data)) end
         if id == "codex" then
             if data.account_id ~= login.account then return done(nil, "无法确认当前账号") end
@@ -251,7 +384,7 @@ local function cli(id, done)
     end)
 end
 
-local function query(id, account, done)
+local function query(id, account, done, allow_cli)
     if account then
         local ok, key = pcall(island.secrets.get, account.key)
         return request(id, ok and key, done)
@@ -268,29 +401,85 @@ local function query(id, account, done)
     end
     -- 桌面端能读到 ChatGPT 登录时不依赖 CLI。凭据由系统托管或需要续期时交给 app-server。
     local token, account_id, plan, expiry = quota.codex_token()
-    if not token then return cli(id, done) end
-    local fallback
+    if not token then
+        if allow_cli then return cli(id, done) end
+        return done(nil, "需手动刷新")
+    end
+    local fallback, cancelled
     local cancel = request(id, token, function(data, err, status)
+        if cancelled then return end
         local function finish(result)
             if result then return done(result) end
             -- 登录已识别，首次查询失败也显示 Logo 和原因，不伪造额度环。
             done({ main = {}, windows = {} }, err or "暂无读数")
         end
-        if data or status == 429 then return finish(data) end
+        if data or status == 429 or not allow_cli then return finish(data) end
         fallback = cli(id, finish)
     end, { account = account_id, plan = plan, expiry = expiry })
     return function()
+        cancelled = true
         if fallback then fallback() elseif cancel then cancel() end
     end
 end
 
-local act, refresh, publish, presentation, session
+local providers = { workbuddy = "WorkBuddy", ["trae-cn"] = "TRAE CN", ["trae-global"] = "TRAE",
+    ["qoder-cn"] = "Qoder CN", ["minimax-code"] = "MiniMax", xiaomi = "MiMo", volcengine = "火山",
+    ["stepfun-cn"] = "阶跃星辰", deepseek = "DeepSeek", antigravity = "Antigravity" }
+local equivalent = { antigravity = "agy", agy = "agy", codex = "codex", claude = "claude",
+    deepseek = "deepseek", xiaomi = "mimoplan", ["minimax-code"] = "minimax",
+    ["stepfun-cn"] = "stepfun", glm = "glm", ["zhipu-code"] = "glm" }
+local direct = { "mimoplan", "glm", "minimax" }
+local function muted(settings, provider)
+    for _, name in ipairs(object(settings.muted)) do if name == provider then return true end end
+end
+
+local function secret(slot)
+    local ok, value = pcall(island.secrets.get, slot)
+    if ok and type(value) == "string" and value ~= "" then return value end
+end
+
+-- pin 留在凭据库。卡片、作用域和分页键都只使用本机生成的随机 ID。
+local function selected(settings)
+    local links, blocked = {}, {}
+    if settings.magpie then
+        for _, a in ipairs(object(settings.linked)) do
+            if type(a) == "table" and type(a.id) == "string" and type(a.provider) == "string"
+                and a.enabled and not muted(settings, a.provider) then
+                local peer = equivalent[a.provider]
+                if peer then blocked[peer] = true end
+                table.insert(links, a)
+            end
+        end
+    end
+    return links, blocked
+end
+
+local function configure()
+    for id, src in pairs(sources) do if src.cache then sources[id] = nil end end
+    plans = { unpack(native) }
+    for _, id in ipairs(direct) do table.insert(plans, id) end
+    for _, a in ipairs(selected(island.settings)) do
+        local id = "cache-" .. a.id
+        local peer = equivalent[a.provider]
+        local src = sources[peer] or {}
+        sources[id] = { name = plan_name(a.alias) or providers[a.provider] or a.provider,
+            cache = true, tint = src.tint or aqua, logo = src.logo or peer }
+        if a.pinned then table.insert(plans, 1, id) else table.insert(plans, id) end
+    end
+end
+configure()
+
+local act, refresh, manual, publish, presentation, session
 local preferred = quota.page() or "overview"
 local logos = {}
 local function logo(id, size, key)
     local cache = key or id .. size
     if not logos[cache] then
-        logos[cache] = ui.image("quota.store/logos/" .. id .. ".png", {
+        local src = sources[id]
+        local icon = src.logo or id
+        local file = (sources[icon] and not sources[icon].direct and not sources[icon].cache)
+            and "quota.store/logos/" .. icon .. ".png" or "quota.store/icon.png"
+        logos[cache] = ui.image(file, {
             key = key, fit = "contain", size = size, corner = 0, fallback = "quota.store/icon.png",
         })
     end
@@ -320,8 +509,11 @@ end
 -- Token 统计不拖慢首次识别，只在查看此订阅的详情时读取。
 local function scan(id, page)
     stop_scan()
-    local job = quota.tokens(id)
-    act:set { focus = id, first = page, scanning = job ~= nil, stats = false }
+    if not island.settings.sync or not act.state.rows[id] then return end
+    local src = sources[id]
+    local job
+    if src and not src.cache and not src.direct then job = quota.tokens(id) end
+    act:set { focus = id, offset = 1, first = page, scanning = job ~= nil, stats = false }
     if not job then return end
     cancel_scan = poll_job(job, function(stats)
         cancel_scan = nil
@@ -366,8 +558,13 @@ local function card(row, wide, page, now)
     end)
     local plan = data.plan
     local subtitle = row.error or (data.expiry and "到期 " .. data.expiry)
+    if src.cache or src.direct then
+        local main = data.main[1]
+        subtitle = row.error or data.balance or (main and main.points and string.format("剩余 %g 积分", main.points))
+            or (src.cache and "Magpie 缓存" or "套餐余量")
+    end
     -- 并排卡没有到期日时，第二行放套餐或模型名，让两张卡的标题和圆环保持对齐。
-    if not wide and not subtitle then subtitle, plan = plan or data.main[1].model, nil end
+    if not wide and not subtitle and data.main[1] then subtitle, plan = plan or data.main[1].model, nil end
     local title = ui.hstack { spacing = 7, text(src.name, "title"),
         plan and ui.text(plan, { style = "subtitle", color = color.secondary, frame = { w = "fill" } }) or ui.spacer(0),
         ui.symbol("ChevronRight", { size = 13, color = color.secondary }) }
@@ -437,6 +634,34 @@ local function detail(row, s)
         logo(row.id, 32),
         p.titles(data.plan and src.name .. " · " .. data.plan or src.name, data.expiry and "到期 " .. data.expiry),
     }
+    if src.cache or src.direct then
+        local read = data.read and os.date("%m/%d %H:%M", data.read) or "时间未知"
+        local caption = src.cache and "Magpie 缓存 · " .. read or "套餐直连"
+        if data.balance then caption = caption .. " · " .. data.balance end
+        if row.error then caption = caption .. " · " .. row.error end
+        local lines = { spacing = 6, align = "start", text(caption, "caption", row.error and color.warning or color.secondary) }
+        local start = s.offset or 1
+        for i = start, math.min(start + 2, #data.windows) do
+            local w = data.windows[i]
+            local name = w.model and w.model .. " · " .. w.label or w.label
+            local value = w.points and string.format("%g 积分 · %s", w.points, percent(w)) or percent(w)
+            local reset = w.reset and os.date("%m/%d %H:%M", w.reset) .. " 重置" or "重置时间未知"
+            lines[#lines + 1] = ui.hstack { spacing = 8,
+                ui.text(name, { style = "label", frame = { w = "fill" } }),
+                text(value, "subtitle", window_tint(row, w)), text(reset, "caption", color.secondary) }
+        end
+        if #data.windows > 3 then
+            lines[#lines + 1] = ui.button(text("查看更多周期", "caption"), function()
+                act:set { offset = start + 3 <= #data.windows and start + 3 or 1 }
+            end, { key = "more:" .. row.id })
+        elseif data.main[1] and data.main[1].points then
+            local w = data.main[1]
+            local expiry = w.expires and os.date("%m/%d %H:%M", w.expires) or "未知"
+            lines[#lines + 1] = text("最近到期 " .. (w.expiring or "未知") .. " · " .. expiry ..
+                "    跨周期保留 " .. (w.kept or "未知"), "caption", color.secondary)
+        end
+        return back, center, ui.vstack(lines)
+    end
     local count = #data.windows
     local lines = { spacing = count <= 3 and 10 or row.error and 2 or 5, align = "start", tokens(s) }
     if row.error then
@@ -504,7 +729,7 @@ end)
 
 local function page_changed(_, key)
     preferred = key
-    quota.page(key)
+    if key == "overview" or key == "agy" or key == "wallets" then quota.page(key) end
     -- 宿主异步送达翻页事件，收起后才收到时也要更新下一次首显。
     if presentation ~= "expanded" then publish() end
 end
@@ -522,19 +747,23 @@ local function view(s)
     end
     local open, icons, pages = {}, { spacing = 6, frame = { w = "fit" } }, {}
     local focus = s.rows[s.focus]
-    -- 只有三个订阅都存在时才有第二组。收起和从详情返回时，先放回用户原来看到的卡组。
+    -- 每组最多六张订阅卡，避免超出宿主分页和胶囊空间。
+    local groups = math.ceil(#summary / 6)
+    local group = math.min(s.group or 1, math.max(1, groups))
+    local first = (group - 1) * 6 + 1
     local function add(key, page)
         if key == s.first then table.insert(pages, 1, page) else pages[#pages + 1] = page end
     end
-    for i, row in ipairs(summary) do
-        local id, page = row.id, i <= 2 and "overview" or row.id
+    for j = first, math.min(first + 5, #summary) do
+        local i, row = j - first + 1, summary[j]
+        local id, page = row.id, j <= 2 and "overview" or summary[j - (i - 1) % 2].id
         local key = "compact:" .. id
         open[key], open[key .. ":logo"] = page, page
         local low = row.data.low
         icons[i] = low and ring(low, row.error and color.tertiary or sources[id].tint,
             22, 2, key, logo(id, 13, key .. ":logo")) or logo(id, 20, key)
         if not focus and i % 2 == 1 then
-            local second = summary[i + 1]
+            local second = summary[j + 1]
             add(page, ui.hstack { key = page, spacing = 12, card(row, not second, page, s.now),
                 second and card(second, false, page, s.now) })
         end
@@ -559,13 +788,19 @@ local function view(s)
     else
         icons[1] = s.loading and ui.spinner {} or ui.symbol("Settings")
         bottom = ui.vstack { key = "empty", spacing = 10,
-            text(s.loading and "正在识别订阅…" or problem or "尚未检测到订阅", "title"),
+            text(not island.settings.sync and "额度同步已暂停" or s.loading and "正在识别订阅…"
+                or problem or not island.settings.automatic and "点击刷新读取额度" or "尚未检测到订阅", "title"),
             text("登录本机客户端，或在设置中添加平台 API Key", "subtitle", color.secondary) }
     end
     local vertical = { spacing = 5, unpack(icons) }
     if money_icon then vertical[#vertical + 1] = money_icon end
     local stamp = s.loading and "刷新中…" or s.stamp and (s.stamp .. " 更新")
     if not leading and stamp then leading = text(stamp, "subtitle", color.secondary) end
+    if groups > 1 and not focus then
+        leading = ui.button(text("切换账号组 " .. group .. "/" .. groups, "subtitle"), function()
+            act:set { group = group % groups + 1 }
+        end, { key = "group" })
+    end
     return {
         compact = { leading = #icons > 0 and ui.hstack(icons) or trailing,
             trailing = #icons > 0 and trailing or nil, vertical = ui.vstack(vertical) },
@@ -575,7 +810,7 @@ local function view(s)
             -- 宿主默认居中左栏，右侧弹性留白让返回按钮和更新时间与正文左对齐。
             leading = leading and ui.hstack { spacing = 0, leading, ui.spacer(0) }, center = center,
             trailing = ui.hstack { spacing = 9,
-                ui.button(ui.symbol("Refresh"), refresh, { key = "refresh", loading = s.loading,
+                ui.button(ui.symbol("Refresh"), manual, { key = "refresh", loading = s.loading,
                     accessible_name = "刷新额度与余额", frame = { w = 38, h = 38 } }),
                 ui.button(ui.symbol("Settings"), island.open_settings, { key = "settings",
                     accessible_name = "打开 AI 额度设置", frame = { w = 38, h = 38 } }),
@@ -597,7 +832,7 @@ publish = function()
     if expanded then
         for _, row in pairs(rows) do
             for _, w in ipairs(row.data and row.data.windows or {}) do
-                if w.reset and w.reset > stamp and (not next_reset or w.reset < next_reset) then
+                if w.reset and w.reset > (stamp or os.time()) and (not next_reset or w.reset < next_reset) then
                     next_reset = w.reset
                 end
             end
@@ -606,7 +841,10 @@ publish = function()
     if next_reset then
         tick = island.every(1000, function()
             local now = os.time()
-            if now >= next_reset and not batch then return refresh() end
+            if now >= next_reset and not batch then
+                if island.settings.automatic then return refresh(true) end
+                return publish()
+            end
             act:set { now = now }
         end)
     end
@@ -627,28 +865,47 @@ local function stop()
 end
 
 local function schedule()
-    if batch or timer then return end
+    local s = island.settings
+    if batch or timer or not s.sync or not s.automatic or not (presentation or session) then return end
     local wait = (stamp and stamp + 300 or 0) - os.time()
-    if wait <= 0 or wait > 300 then return refresh() end
-    if presentation then
-        timer = island.after(wait * 1000, function() timer = nil; refresh() end)
-    end
+    if wait <= 0 or wait > 300 then return refresh(true) end
+    timer = island.after(wait * 1000, function() timer = nil; refresh(true) end)
 end
 
-refresh = function()
-    if batch then return end
-    stop()
+local function targets(settings)
+    local links, blocked = selected(settings)
+    local active, accounts = {}, {}
+    for _, a in ipairs(object(settings.wallets)) do
+        local src = sources[object(a).platform]
+        if src and (src.env or src.direct) then accounts[a.platform] = a end
+    end
+    for _, id in ipairs(native) do
+        if settings[id] and not blocked[id] then active[id] = true end
+    end
+    for _, id in ipairs(wallets) do
+        local a = accounts[id]
+        if not blocked[id] and (a and a.enabled ~= false or not a and settings.environment and settings["env_" .. id]) then
+            active[id] = a or true
+        end
+    end
+    for _, id in ipairs(direct) do
+        local a = accounts[id]
+        if a and a.enabled ~= false and not blocked[id] then active[id] = a end
+    end
+    return active, links
+end
+
+refresh = function(auto)
     local settings = island.settings
-    local current, next_rows, accounts = {}, {}, {}
+    if batch or not settings.sync or auto and (not settings.automatic or not (presentation or session)) then return end
+    stop()
+    local current, next_rows = {}, {}
+    local active, links = targets(settings)
+    local allow_cli = not auto or settings.background_cli
     batch = current
     publish()
     if act.state.focus then scan(act.state.focus) end
-    for _, a in ipairs(object(settings.wallets)) do
-        if type(a) == "table" and sources[a.platform] and sources[a.platform].env then
-            accounts[a.platform] = a
-        end
-    end
-    -- 每批都重新识别本机登录。先保留一个计数，避免同步的「未安装」提前结束整批。
+    -- 同步返回「未安装」不能提前结束整批。
     local pending = 1
     local function complete()
         pending = pending - 1
@@ -657,33 +914,74 @@ refresh = function()
         publish()
         schedule()
     end
-    local function start(id, account)
+    local function save(id, data, err, environment)
+        if err == "missing" then return end
+        if not data then err = err or "暂无读数" end
+        if err and rows[id] and err ~= "重置后未读取" and (not data or not data.low and not data.balance) then
+            data = rows[id].data or data
+        end
+        if not data and (sources[id].cache or sources[id].direct) then data = allowance() end
+        next_rows[id] = { id = id, data = data, error = err, environment = environment,
+            port = settings.port, slot = type(active[id]) == "table" and active[id].key or nil }
+    end
+    for id, target in pairs(active) do
+        local account = type(target) == "table" and target or nil
+        if id == "agy" and not allow_cli then
+            if rows[id] then save(id, rows[id].data, "上次手动读数") end
+        else
+            pending = pending + 1
+            local cancel = query(id, account, function(data, err)
+                if batch ~= current then return end
+                save(id, data, err, sources[id].env and not account)
+                complete()
+            end, allow_cli)
+            if cancel then current[#current + 1] = cancel end
+        end
+    end
+    if #links > 0 then
         pending = pending + 1
-        local cancel = query(id, account, function(data, err)
+        local cancel = read_cache(function(items, failure)
             if batch ~= current then return end
-            if err ~= "missing" then
-                if not data then err = err or "暂无读数" end
-                if err and rows[id] then data = rows[id].data or data end
-                next_rows[id] = { id = id, data = data, error = err,
-                    environment = sources[id].env and not account }
+            local by_pin = {}
+            for _, item in ipairs(items or {}) do
+                if type(object(item).pin) == "string" then by_pin[item.pin] = item end
+            end
+            for _, a in ipairs(links) do
+                local pin = secret(a.slot)
+                local entry = by_pin[pin]
+                local data, err = cached(entry and entry.provider == a.provider and entry or nil)
+                save("cache-" .. a.id, data, failure or (not pin and "请重新关联") or err)
             end
             complete()
         end)
         if cancel then current[#current + 1] = cancel end
     end
-    for _, id in ipairs(plans) do if settings[id] then start(id) end end
-    for _, id in ipairs(wallets) do
-        -- 手填账户优先，停用后也不能自动回退到另一个账号。
-        local a = accounts[id]
-        if a and a.enabled ~= false or not a and settings.environment then start(id, a) end
-    end
     complete()
 end
 
+manual = function()
+    refresh(false)
+end
+
+local clear_discovery
 local function apply_settings()
+    clear_discovery()
     stop()
-    rows, stamp = {}, nil
-    if presentation or session then refresh() else publish() end
+    configure()
+    local settings = island.settings
+    local active = targets(settings)
+    -- 切为手动时保留可见读数，换密钥、换端口或关停后立即清除。
+    for id, row in pairs(rows) do
+        local src, account = sources[id], active[id]
+        if not settings.sync or not src or not src.cache and not account
+            or src.cache and row.port ~= settings.port
+            or row.slot ~= (type(account) == "table" and account.key or nil) then
+            rows[id] = nil
+        end
+    end
+    stamp = nil
+    publish()
+    schedule()
 end
 
 local function status(id)
@@ -691,15 +989,16 @@ local function status(id)
     if not row then return batch and "正在识别…" or stamp and "未检测到" or "等待识别" end
     if row.error then return row.error end
     if row.data.low then return "剩余 " .. percent(row.data.low) end
-    return row.data[1].value
+    return row.data.balance or row.data[1] and row.data[1].value or "暂无读数"
 end
 
 local choices = {}
 for i, id in ipairs(wallets) do choices[i] = { value = id, label = sources[id].name } end
+for _, id in ipairs(direct) do choices[#choices + 1] = { value = id, label = sources[id].name } end
 local accounts = f.entities {
-    key = "wallets", title = "账户余额", add_label = "添加平台", toggleable = true,
+    key = "wallets", title = "账户余额与套餐直连", add_label = "添加平台", toggleable = true,
     editor = f.form {
-        title = "平台余额",
+        title = "平台余额与套餐",
         fields = {
             -- 已保存的密钥绑定原平台，防止改选平台后把旧密钥发到别处。
             f.select("platform", "平台", { options = choices, default = "deepseek",
@@ -719,46 +1018,166 @@ local accounts = f.entities {
     end,
 }
 
+-- 仅按用户操作发现账号，不把未选账号写入设置，也不把身份交给页面。
+local discovery, candidates, notice
+clear_discovery = function()
+    local old = discovery
+    discovery, candidates, notice = nil, nil, nil
+    if old and old.cancel then old.cancel() end
+end
+
+local function discover()
+    local settings = island.settings
+    if discovery or not session or not settings.sync or not settings.magpie then return end
+    local task = {}
+    discovery = task
+    task.cancel = read_cache(function(items, failure)
+        if discovery ~= task then return end
+        discovery, candidates = nil, {}
+        local seen, missing, counts = {}, 0, {}
+        for _, a in ipairs(object(settings.linked)) do
+            local pin = secret(object(a).slot)
+            if pin then seen[pin] = true end
+        end
+        for _, item in ipairs(items or {}) do
+            local provider, pin = object(item).provider, object(item).pin
+            if type(provider) == "string" and provider:match("^[%w_%-]+$") and #provider <= 40 then
+                counts[provider] = (counts[provider] or 0) + 1
+                if type(pin) ~= "string" or pin == "" or #pin > 1024 then
+                    missing = missing + 1
+                elseif not seen[pin] then
+                    seen[pin] = true
+                    local suffix = pin:match("([%w][%w][%w])$")
+                    local name = (providers[provider] or provider) .. " " .. counts[provider]
+                    candidates[#candidates + 1] = { pin = pin, provider = provider, alias = name,
+                        label = name .. (suffix and " · ***" .. suffix or "") }
+                end
+            end
+        end
+        notice = failure or ("可关联 " .. #candidates .. " 个账号" ..
+            (missing > 0 and "，跳过 " .. missing .. " 个无稳定标识的账号" or ""))
+        if session then session:set {} end
+    end)
+    session:set {}
+end
+
+local function cache_settings(ctx)
+    local s = ctx.settings
+    local list = { prefs.setting { key = "magpie" }, prefs.setting { key = "port" } }
+    local function update(index, key, value, remove)
+        local links, secrets = {}, {}
+        for i, a in ipairs(object(ctx.settings.linked)) do
+            if i == index and remove then
+                secrets[a.slot] = false
+            else
+                local copy = {}
+                for k, v in pairs(a) do copy[k] = v end
+                if i == index then copy[key] = value end
+                links[#links + 1] = copy
+            end
+        end
+        ctx.config.commit { settings = { linked = links }, secrets = secrets }
+        ctx.session:set {}
+    end
+    local shown = {}
+    for i, a in ipairs(object(s.linked)) do
+        local provider = object(a).provider
+        if type(provider) == "string" and type(a.id) == "string" then
+            if not shown[provider] then
+                shown[provider] = true
+                list[#list + 1] = prefs.toggle { label = (providers[provider] or provider) .. " 平台",
+                    value = not muted(s, provider), on_change = function(on)
+                        local next_muted = {}
+                        for _, v in ipairs(object(ctx.settings.muted)) do
+                            if v ~= provider then table.insert(next_muted, v) end
+                        end
+                        if not on then table.insert(next_muted, provider) end
+                        ctx.config.set("muted", next_muted)
+                    end }
+            end
+            local name = plan_name(a.alias) or provider
+            list[#list + 1] = prefs.section { title = name,
+                description = s.sync and s.magpie and a.enabled and not muted(s, provider)
+                    and status("cache-" .. a.id) or "已暂停",
+                children = {
+                    prefs.toggle { label = "同步此账号", value = a.enabled == true,
+                        on_change = function(on) update(i, "enabled", on) end },
+                    prefs.text { id = "alias-" .. a.id, label = "别名", value = name,
+                        on_change = function(v) update(i, "alias", plan_name(v) or name) end },
+                    prefs.toggle { label = "置顶", value = a.pinned == true,
+                        on_change = function(on) update(i, "pinned", on) end },
+                    prefs.confirm { label = "解除关联", title = "解除 " .. name .. " 的关联？",
+                        message = "仅移除本插件的关联，不影响 Magpie。", on_click = function() update(i, nil, nil, true) end },
+                } }
+        end
+    end
+    for _, a in ipairs(candidates or {}) do
+        list[#list + 1] = prefs.action { label = "添加 " .. a.label, on_click = function()
+            if not island.settings.sync or not island.settings.magpie then return end
+            local links, id = {}, ctx.new_id()
+            for _, saved in ipairs(object(ctx.settings.linked)) do
+                if secret(saved.slot) == a.pin then return end
+                links[#links + 1] = saved
+            end
+            local slot = "magpie." .. id
+            links[#links + 1] = { id = id, slot = slot, provider = a.provider, alias = a.alias, enabled = false }
+            ctx.config.commit { settings = { linked = links }, secrets = { [slot] = a.pin } }
+            ctx.session:set {}
+        end }
+    end
+    return prefs.section { title = "Magpie 本机缓存",
+        description = notice or "仅重读缓存。添加后需打开账号开关。同平台已选缓存优先，离线不回退。关闭本插件同步不影响 Magpie 自身。",
+        actions = { prefs.action { label = "发现账号", on_click = discover, loading = discovery ~= nil,
+            disabled = not s.sync or not s.magpie } }, children = list }
+end
+
 local mount = f.page {
     close = function()
+        clear_discovery()
         session = nil
-        if not presentation and batch then stop(); publish() end
+        if not presentation then stop(); publish() end
     end,
     tabs = { { id = "quota", title = "AI 额度", children = {
         function(ctx)
-            local items, found = {}, {}
-            for _, id in ipairs(plans) do
+            local items, found = { prefs.setting { key = "sync" }, prefs.setting { key = "automatic" },
+                prefs.setting { key = "background_cli" } }, {}
+            local _, blocked = selected(ctx.settings)
+            for _, id in ipairs(native) do
                 items[#items + 1] = prefs.setting { key = id }
-                if ctx.settings[id] then found[#found + 1] = sources[id].name .. " " .. status(id) end
+                if ctx.settings[id] then found[#found + 1] = sources[id].name .. " " .. (blocked[id] and "缓存优先" or status(id)) end
             end
             return prefs.section { title = "本机订阅", description = table.concat(found, "   "),
-                actions = { prefs.action { label = "刷新", icon = "Refresh", loading = batch ~= nil, on_click = refresh } },
+                actions = { prefs.action { label = "刷新", icon = "Refresh", loading = batch ~= nil, disabled = not ctx.settings.sync, on_click = manual } },
                 children = items }
         end,
         accounts,
         function()
             local list = { prefs.setting { key = "environment" } }
             for _, id in ipairs(wallets) do
+                list[#list + 1] = prefs.setting { key = "env_" .. id }
                 if rows[id] and rows[id].environment then
                     list[#list + 1] = prefs.key_value { label = sources[id].name, value = status(id) }
                 end
             end
             return prefs.stack { children = list }
         end,
-    } } },
+    } }, { id = "cache", title = "Magpie", children = { cache_settings } } },
 }
 
 island.preferences { mount = function(ctx)
     -- 从托盘直接打开设置时可能还没有呈现过胶囊。
-    schedule()
     session = ctx.session
+    schedule()
     -- 只替换密钥时槽名不变，宿主会合并相同的 settings。提交成功后立即清掉旧账号的余额。
     local commit = ctx.config.commit
     ctx.config.commit = function(draft)
         local before = ctx.settings.wallets
         commit(draft)
         for _, a in ipairs(before) do
-            if draft.secrets and draft.secrets[a.key] then return apply_settings() end
+            if draft.secrets and draft.secrets[a.key] then
+                rows[a.platform] = nil
+                return apply_settings()
+            end
         end
     end
     return mount(ctx)
@@ -786,9 +1205,9 @@ island.on("presentation", function(id, mode)
     if id ~= "usage" or mode == presentation then return end
     local expanded = presentation == "expanded"
     presentation = mode
-    if not mode and not (session and batch) then stop() end
+    if not mode and not session then stop() end
     if expanded or mode == "expanded" or not mode then publish() end
     if mode then schedule() end
 end)
 island.on("settings", apply_settings)
-island.on("unload", stop)
+island.on("unload", function() clear_discovery(); stop() end)

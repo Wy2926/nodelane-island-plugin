@@ -92,6 +92,17 @@ local expected = {
 island.on("step", function(mode)
     if mode == "idle" then
         assert(not next(jobs) and not next(polls) and not next(pending) and not timer and not tick)
+    elseif mode == "cache" then
+        assert(not next(jobs))
+        pending.cache({status=200, body=[[{"object":"list","data":[
+            {"provider":"workbuddy","pin":"first","windows":[
+                {"name":"Credits","remaining":80,"aside":true},
+                {"name":"Extra credits","remaining":60,"aside":true},
+                {"name":"Total credits","unit":"credits","limit":200,"amount":60,"remaining":70}]},
+            {"provider":"workbuddy","pin":"second","windows":[{"name":"Credits","remaining":30}]},
+            {"provider":"workbuddy","pin":"off","windows":[{"name":"Credits","remaining":99}]}
+        ]}]]})
+        assert(not timer and not next(pending))
     elseif mode == "signin" then
         native.codex_token = function() return "desktop", "current", "plus", "2027-02-15T16:00:00Z" end
     elseif pending.desktop and mode ~= "sync" then
@@ -140,6 +151,11 @@ island.on("step", function(mode)
     island.activity { id = "receipt" }
 end)
 return { request_async = function(opts, callback)
+    if opts.url == "http://127.0.0.1:3425/v1/magpie/quotas?kept=1&holds=0" then
+        assert(not pending.cache and opts.proxy == "" and not opts.follow_redirects and not opts.headers)
+        pending.cache = function(...) pending.cache = nil; callback(...) end
+        return function() pending.cache = nil end
+    end
     local id = assert(expected[opts.url])
     assert(not opts.follow_redirects and opts.headers.Authorization == "Bearer " .. id)
     if id == "desktop" then assert(opts.headers["ChatGPT-Account-Id"] == "current") end
@@ -345,6 +361,55 @@ fn subscriptions_wallets_remember_page_and_cancel() {
     assert!(only_plans.views.compact_trailing.is_none());
     click(&host, &expanded(&only_plans), "刷新额度与余额");
     step(&host, "sync");
+    assert_eq!(host.unload("quota"), UnloadResult::Exited);
+}
+
+#[test]
+fn manual_cache_is_per_account_and_pausing_cancels_the_batch() {
+    let f = fixture(
+        r#"
+codex=false
+claude=false
+agy=false
+environment=false
+automatic=false
+magpie=true
+linked=[
+  {id="one", provider="workbuddy", alias="WB1", slot="first", enabled=true},
+  {id="two", provider="workbuddy", alias="WB2", slot="second", enabled=true},
+  {id="three", provider="workbuddy", alias="WB3", slot="off", enabled=false}
+]
+"#,
+    );
+    let mut host = f.start();
+    present(&host, Some(Presentation::Expanded));
+    let initial = view_after(&host, "sync");
+    step(&host, "idle");
+    click(&host, &initial, "刷新额度与余额");
+    let view = view_after(&host, "cache");
+    assert!(has(&view, "剩余 140 积分") && has(&view, "70%") && has(&view, "30%"));
+    assert!(!has(&view, "99%") && !has(&view, "80%"));
+    click(&host, &view, "查看 WB1 详情");
+    let detail = view_after(&host, "sync");
+    assert!(has(&detail, "额外积分") && has(&detail, "60%"));
+    click(&host, &detail, "刷新额度与余额");
+    change(&mut host, "sync=false".parse().unwrap());
+    let paused = view_after(&host, "idle");
+    assert!(has(&paused, "额度同步已暂停"));
+    click(&host, &paused, "刷新额度与余额");
+    step(&host, "idle");
+    assert_eq!(host.unload("quota"), UnloadResult::Exited);
+}
+
+#[test]
+fn background_refresh_can_skip_all_cli_launches() {
+    let f = fixture("claude=false\nenvironment=false\nbackground_cli=false");
+    let mut host = f.start();
+    present(&host, Some(Presentation::Expanded));
+    let view = view_after(&host, "sync");
+    assert!(has(&view, "Codex · 需手动刷新"));
+    click(&host, &view, "刷新额度与余额");
+    assert!(has(&view_after(&host, "solo"), "30%"));
     assert_eq!(host.unload("quota"), UnloadResult::Exited);
 }
 
