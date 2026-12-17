@@ -318,6 +318,27 @@ local function cached(a)
     return nil, problem or "暂无缓存读数"
 end
 
+-- 同一 pin 可分别返回套餐和钱包记录。按账号挑选可读窗口，保留独立余额，
+-- 不让一条失败记录覆盖另一条有效记录，也不依赖网关的返回顺序。
+local function account_reading(items, provider, pin)
+    local best, problem, balance_text
+    if not pin then return nil, "请重新关联" end
+    for _, item in ipairs(items or {}) do
+        if object(item).pin == pin and item.provider == provider then
+            local data, err = cached(item)
+            if data and not err and data.balance then balance_text = data.balance end
+            if not best or (data and ((problem and not err) or (not err and data.low and not best.low))) then
+                best, problem = data, err
+            end
+        end
+    end
+    if best then
+        best.balance = balance_text or best.balance
+        return best, problem
+    end
+    return nil, problem or "缓存中未找到"
+end
+
 local function read_cache(done)
     local port = number(island.settings.port)
     if not port or port % 1 ~= 0 or port < 1 or port > 65535 then return done(nil, "请检查端口") end
@@ -945,15 +966,10 @@ refresh = function(auto)
         local cancel = read_cache(function(items, failure)
             if batch ~= current then return end
             if session and not discovery then collect_candidates(items, failure) end
-            local by_pin = {}
-            for _, item in ipairs(items or {}) do
-                if type(object(item).pin) == "string" then by_pin[item.pin] = item end
-            end
             for _, a in ipairs(links) do
                 local pin = secret(a.slot)
-                local entry = by_pin[pin]
-                local data, err = cached(entry and entry.provider == a.provider and entry or nil)
-                save("cache-" .. a.id, data, failure or (not pin and "请重新关联") or err)
+                local data, err = account_reading(items, a.provider, pin)
+                save("cache-" .. a.id, data, failure or err)
             end
             complete()
         end)
@@ -1061,7 +1077,7 @@ collect_candidates = function(items, failure)
                 seen[pin] = true
                 local suffix = pin:match("([%w][%w][%w])$")
                 local name = (providers[provider] or provider) .. " " .. counts[provider]
-                local data, err = cached(item)
+                local data, err = account_reading(items, provider, pin)
                 local ready = data ~= nil and not err
                 if ready then usable = usable + 1 end
                 candidates[#candidates + 1] = { pin = pin, provider = provider, alias = name,

@@ -111,7 +111,9 @@ island.on("step", function(mode)
             {"provider":"workbuddy","pin":"private-one","windows":[
                 {"name":"Total credits","unit":"credits","limit":200,"amount":60,"remaining":70}]},
             {"provider":"workbuddy","pin":"private-two","windows":[{"name":"Credits","remaining":30}]},
-            {"provider":"volcengine","pin":"private-error","error":"offline","windows":[]}
+            {"provider":"volcengine","pin":"private-error","error":"offline","windows":[]},
+            {"provider":"stepfun-cn","pin":"private-duplicate","kind":"plan","error":"offline","windows":[]},
+            {"provider":"stepfun-cn","pin":"private-duplicate","kind":"balance","balance":"¥8.12","windows":[]}
         ]}]]})
     elseif mode == "cache" then
         assert(not next(jobs))
@@ -398,6 +400,7 @@ fn first_open_discovers_accounts_and_can_enable_readable_ones_together() {
     };
     let labels = format!("{children:?}");
     assert!(labels.contains("140 积分") && labels.contains("30%"));
+    assert!(labels.contains("¥8.12"));
     assert!(!labels.contains("private-"));
     assert!(rx.try_recv().is_err());
     let PrefsNode::Action(enable) = children[2].content() else {
@@ -407,9 +410,9 @@ fn first_open_discovers_accounts_and_can_enable_readable_ones_together() {
     let _saved = page(&session);
     let draft = rx.try_recv().unwrap();
     let linked = draft.settings["linked"].as_array().unwrap();
-    assert_eq!(linked.len(), 2);
+    assert_eq!(linked.len(), 3);
     assert!(linked.iter().all(|a| a["enabled"].as_bool() == Some(true)));
-    assert_eq!(draft.secrets.len(), 2);
+    assert_eq!(draft.secrets.len(), 3);
     assert!(!draft.settings.to_string().contains("private-"));
     drop(session);
     assert_eq!(host.unload("quota"), UnloadResult::Exited);
