@@ -500,6 +500,11 @@ local function secret(slot)
     if ok and type(value) == "string" and value ~= "" then return value end
 end
 
+local function masked_suffix(pin)
+    local suffix = pin and #pin > 6 and pin:match("([%w][%w][%w])$")
+    return suffix and " · ***" .. suffix or ""
+end
+
 -- pin 留在凭据库。卡片、作用域和分页键都只使用本机生成的随机 ID。
 local function selected(settings)
     local links, blocked = {}, {}
@@ -1007,6 +1012,7 @@ refresh = function(auto)
                 local pin = secret(a.slot)
                 local data, err = account_reading(items, a.provider, pin)
                 save("cache-" .. a.id, data, failure or err)
+                next_rows["cache-" .. a.id].suffix = masked_suffix(pin)
             end
             complete()
         end)
@@ -1112,13 +1118,12 @@ collect_candidates = function(items, failure)
                 missing = missing + 1
             elseif not seen[pin] and not muted(settings, provider) then
                 seen[pin] = true
-                local suffix = pin:match("([%w][%w][%w])$")
                 local name = provider_name(provider) .. " " .. counts[provider]
                 local data, err = account_reading(items, provider, pin)
                 local ready = data ~= nil and not err
                 if ready then usable = usable + 1 end
                 candidates[#candidates + 1] = { pin = pin, provider = provider, alias = name,
-                    label = name .. (suffix and " · ***" .. suffix or ""), ready = ready,
+                    label = name .. masked_suffix(pin), ready = ready,
                     value = preview_value(data, err) }
             end
         end
@@ -1232,7 +1237,11 @@ local function cache_settings(ctx)
         end
         return section("连接与平台", "仅访问本机 127.0.0.1，默认端口 3425。", { back() }, children)
     end
-    local items, enabled, paused = {}, 0, 0
+    local items, counts, enabled, paused = {}, {}, 0, 0
+    for _, a in ipairs(links) do
+        local provider = object(a).provider
+        if type(provider) == "string" then counts[provider] = (counts[provider] or 0) + 1 end
+    end
     for _, a in ipairs(links) do
         local provider, id = object(a).provider, object(a).id
         if type(provider) == "string" and type(id) == "string" then
@@ -1256,11 +1265,12 @@ local function cache_settings(ctx)
             local active = online and not off and a.enabled
             if active then enabled = enabled + 1 end
             local row = rows["cache-" .. id]
+            local suffix = counts[provider] > 1 and row and row.suffix or ""
             local value = not online and "同步已暂停" or off and "平台已暂停" or not a.enabled and "已隐藏"
                 or row and preview_value(row.data, row.error) or batch and "读取中…" or "等待读取"
             local badges = {}
             if a.pinned then badges[1] = prefs.badge { text = "置顶", tone = "accent" } end
-            items[#items + 1] = prefs.entity_item { id = id, title = name, subtitle = value, badges = badges,
+            items[#items + 1] = prefs.entity_item { id = id, title = name .. suffix, subtitle = value, badges = badges,
                 status_tone = active and row and row.error and "warning" or "neutral",
                 enabled = a.enabled == true, on_edit = function() show("edit", id) end,
                 on_toggle = function(on) update(id, "enabled", on) end }
@@ -1280,9 +1290,9 @@ local function cache_settings(ctx)
             { manage }, list)
     end
     if #items > 0 and panel ~= "add" then
-        local hint = "已启用 " .. enabled .. " / " .. #items
+        local hint = "已开启同步 " .. enabled .. " / " .. #items .. " 个账号"
         if paused > 0 then hint = hint .. "    " .. paused .. " 个账号随平台暂停" end
-        if not s.automatic then hint = hint .. "    仅手动刷新" end
+        if not s.automatic then hint = hint .. "    请在 AI 额度页手动刷新" end
         list[#list + 1] = prefs.collection { id = "linked", items = items }
         return section("Magpie 账号", hint, {
             prefs.action { label = "添加账号", on_click = find, disabled = batch ~= nil }, manage,
