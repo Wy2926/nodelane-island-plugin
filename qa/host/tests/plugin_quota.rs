@@ -105,6 +105,14 @@ island.on("step", function(mode)
             {"provider":"antigravity","pin":"first","windows":[{"name":"5 hours","remaining":100,"notReadSince":"2027-01-15T08:00:00Z"}]}
         ]}]]})
         assert(not next(jobs))
+    elseif mode == "discover" then
+        assert(not next(jobs))
+        pending.cache({status=200, body=[[{"object":"list","data":[
+            {"provider":"workbuddy","pin":"private-one","windows":[
+                {"name":"Total credits","unit":"credits","limit":200,"amount":60,"remaining":70}]},
+            {"provider":"workbuddy","pin":"private-two","windows":[{"name":"Credits","remaining":30}]},
+            {"provider":"volcengine","pin":"private-error","error":"offline","windows":[]}
+        ]}]]})
     elseif mode == "cache" then
         assert(not next(jobs))
         pending.cache({status=200, body=[[{"object":"list","data":[
@@ -374,6 +382,36 @@ fn subscriptions_wallets_remember_page_and_cancel() {
     assert!(only_plans.views.compact_trailing.is_none());
     click(&host, &expanded(&only_plans), "刷新额度与余额");
     step(&host, "sync");
+    assert_eq!(host.unload("quota"), UnloadResult::Exited);
+}
+
+#[test]
+fn first_open_discovers_accounts_and_can_enable_readable_ones_together() {
+    let f = fixture("codex=false\nclaude=false\nagy=false\nenvironment=false\nmagpie=true");
+    let (mut host, rx) = f.start_with_drafts();
+    let session = host.router().open_preferences("quota").unwrap().unwrap();
+    let _initial = page(&session);
+    step(&host, "discover");
+    let discovered = page(&session);
+    let PrefsNode::Section { children, .. } = discovered.tabs[1].children[0].content() else {
+        panic!()
+    };
+    let labels = format!("{children:?}");
+    assert!(labels.contains("140 积分") && labels.contains("30%"));
+    assert!(!labels.contains("private-"));
+    assert!(rx.try_recv().is_err());
+    let PrefsNode::Action(enable) = children[2].content() else {
+        panic!()
+    };
+    assert!(session.action(enable.on_click.clone(), None));
+    let _saved = page(&session);
+    let draft = rx.try_recv().unwrap();
+    let linked = draft.settings["linked"].as_array().unwrap();
+    assert_eq!(linked.len(), 2);
+    assert!(linked.iter().all(|a| a["enabled"].as_bool() == Some(true)));
+    assert_eq!(draft.secrets.len(), 2);
+    assert!(!draft.settings.to_string().contains("private-"));
+    drop(session);
     assert_eq!(host.unload("quota"), UnloadResult::Exited);
 }
 

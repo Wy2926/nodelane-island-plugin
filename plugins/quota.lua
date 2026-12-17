@@ -3,7 +3,7 @@
 @id          quota
 @name        AI 额度
 @description 订阅、积分与余额，可选读取本机 Magpie 缓存，按平台和账号控制同步
-@version     0.3.0
+@version     0.3.1
 @author      NodeLane
 @api         1
 @min_host    0.4.4
@@ -863,6 +863,9 @@ local function stop()
     for _, cancel in ipairs(old or {}) do cancel() end
 end
 
+local discover, collect_candidates, clear_discovery
+local discovery, candidates, notice
+
 local function schedule()
     local s = island.settings
     if batch or timer or not s.sync or not s.automatic or not (presentation or session) then return end
@@ -941,6 +944,7 @@ refresh = function(auto)
         pending = pending + 1
         local cancel = read_cache(function(items, failure)
             if batch ~= current then return end
+            if session and not discovery then collect_candidates(items, failure) end
             local by_pin = {}
             for _, item in ipairs(items or {}) do
                 if type(object(item).pin) == "string" then by_pin[item.pin] = item end
@@ -960,9 +964,14 @@ end
 
 manual = function()
     refresh(false)
+    if session and not next(object(island.settings.linked)) then discover() end
 end
 
-local clear_discovery
+local function first_discovery()
+    local s = island.settings
+    if session and s.automatic and not next(object(s.linked)) then discover() end
+end
+
 local function apply_settings()
     clear_discovery()
     stop()
@@ -981,6 +990,7 @@ local function apply_settings()
     stamp = nil
     publish()
     schedule()
+    first_discovery()
 end
 
 local function status(id)
@@ -1019,52 +1029,105 @@ local accounts = f.entities {
     end,
 }
 
--- 仅按用户操作发现账号，不把未选账号写入设置，也不把身份交给页面。
-local discovery, candidates, notice
+-- 发现结果只在设置会话内有效。只提交用户选中的账号，页面没有原始 pin。
 clear_discovery = function()
     local old = discovery
     discovery, candidates, notice = nil, nil, nil
     if old and old.cancel then old.cancel() end
 end
 
-local function discover()
+local function preview_value(data, err)
+    if err then return err end
+    local w = data.low
+    if w and w.points then return string.format("剩余 %g 积分 · %s", w.points, percent(w)) end
+    return w and "剩余 " .. percent(w) or data.balance
+end
+
+collect_candidates = function(items, failure)
+    local settings = island.settings
+    candidates = {}
+    local seen, missing, counts, usable = {}, 0, {}, 0
+    for _, a in ipairs(object(settings.linked)) do
+        local pin = secret(object(a).slot)
+        if pin then seen[pin] = true end
+    end
+    for _, item in ipairs(items or {}) do
+        local provider, pin = object(item).provider, object(item).pin
+        if type(provider) == "string" and provider:match("^[%w_%-]+$") and #provider <= 40 then
+            counts[provider] = (counts[provider] or 0) + 1
+            if type(pin) ~= "string" or pin == "" or #pin > 1024 then
+                missing = missing + 1
+            elseif not seen[pin] and not muted(settings, provider) then
+                seen[pin] = true
+                local suffix = pin:match("([%w][%w][%w])$")
+                local name = (providers[provider] or provider) .. " " .. counts[provider]
+                local data, err = cached(item)
+                local ready = data ~= nil and not err
+                if ready then usable = usable + 1 end
+                candidates[#candidates + 1] = { pin = pin, provider = provider, alias = name,
+                    label = name .. (suffix and " · ***" .. suffix or ""), ready = ready,
+                    value = preview_value(data, err) }
+            end
+        end
+    end
+    notice = failure or ("已发现 " .. #candidates .. " 个未关联账号，" .. usable .. " 个有可用额度" ..
+        (missing > 0 and "，跳过 " .. missing .. " 个无稳定标识的账号" or ""))
+end
+
+discover = function()
     local settings = island.settings
     if discovery or not session or not settings.sync or not settings.magpie then return end
     local task = {}
     discovery = task
     task.cancel = read_cache(function(items, failure)
         if discovery ~= task then return end
-        discovery, candidates = nil, {}
-        local seen, missing, counts = {}, 0, {}
-        for _, a in ipairs(object(settings.linked)) do
-            local pin = secret(object(a).slot)
-            if pin then seen[pin] = true end
-        end
-        for _, item in ipairs(items or {}) do
-            local provider, pin = object(item).provider, object(item).pin
-            if type(provider) == "string" and provider:match("^[%w_%-]+$") and #provider <= 40 then
-                counts[provider] = (counts[provider] or 0) + 1
-                if type(pin) ~= "string" or pin == "" or #pin > 1024 then
-                    missing = missing + 1
-                elseif not seen[pin] then
-                    seen[pin] = true
-                    local suffix = pin:match("([%w][%w][%w])$")
-                    local name = (providers[provider] or provider) .. " " .. counts[provider]
-                    candidates[#candidates + 1] = { pin = pin, provider = provider, alias = name,
-                        label = name .. (suffix and " · ***" .. suffix or "") }
-                end
-            end
-        end
-        notice = failure or ("可关联 " .. #candidates .. " 个账号" ..
-            (missing > 0 and "，跳过 " .. missing .. " 个无稳定标识的账号" or ""))
+        discovery = nil
+        collect_candidates(items, failure)
         if session then session:set {} end
     end)
-    session:set {}
 end
 
 local function cache_settings(ctx)
     local s = ctx.settings
     local list = { prefs.setting { key = "magpie" }, prefs.setting { key = "port" } }
+    local function connect(chosen)
+        if not island.settings.sync or not island.settings.magpie then return end
+        local links, secrets, seen = {}, {}, {}
+        for _, saved in ipairs(object(ctx.settings.linked)) do
+            local pin = secret(saved.slot)
+            if pin then seen[pin] = true end
+            links[#links + 1] = saved
+        end
+        for _, a in ipairs(chosen) do
+            if not seen[a.pin] and not muted(ctx.settings, a.provider) then
+                local id = ctx.new_id()
+                local slot = "magpie." .. id
+                links[#links + 1] = { id = id, slot = slot, provider = a.provider, alias = a.alias, enabled = true }
+                secrets[slot], seen[a.pin] = a.pin, true
+            end
+        end
+        if not next(secrets) then return end
+        local ok = pcall(ctx.config.commit, { settings = { linked = links }, secrets = secrets })
+        if ok then
+            candidates = nil
+            notice = s.automatic and "已启用，正在读取缓存" or "已启用，请在 AI 额度页点刷新"
+        else
+            notice = "关联失败，请检查 Windows 凭据管理器后重试"
+        end
+        ctx.session:set {}
+    end
+    local ready = {}
+    for _, a in ipairs(candidates or {}) do
+        if a.ready then ready[#ready + 1] = a end
+    end
+    if #ready > 0 then
+        list[#list + 1] = prefs.action { label = "一键显示可用账号（" .. #ready .. "）", style = "primary",
+            on_click = function() connect(ready) end }
+    end
+    for _, a in ipairs(candidates or {}) do
+        list[#list + 1] = prefs.toggle { label = a.label .. " · " .. a.value, value = false,
+            on_change = function(on) if on then connect({ a }) end end }
+    end
     local function update(index, key, value, remove)
         local links, secrets = {}, {}
         for i, a in ipairs(object(ctx.settings.linked)) do
@@ -1112,23 +1175,11 @@ local function cache_settings(ctx)
                 } }
         end
     end
-    for _, a in ipairs(candidates or {}) do
-        list[#list + 1] = prefs.action { label = "添加 " .. a.label, on_click = function()
-            if not island.settings.sync or not island.settings.magpie then return end
-            local links, id = {}, ctx.new_id()
-            for _, saved in ipairs(object(ctx.settings.linked)) do
-                if secret(saved.slot) == a.pin then return end
-                links[#links + 1] = saved
-            end
-            local slot = "magpie." .. id
-            links[#links + 1] = { id = id, slot = slot, provider = a.provider, alias = a.alias, enabled = false }
-            ctx.config.commit { settings = { linked = links }, secrets = { [slot] = a.pin } }
-            ctx.session:set {}
-        end }
-    end
+    local hint = not s.sync and "请先在 AI 额度页启用同步" or not s.magpie and "打开下方开关，读取本机账号与额度"
+        or discovery and "正在读取本机账号…" or notice or "点读取账号查看缓存，打开账号开关即可显示在岛上"
     return prefs.section { title = "Magpie 本机缓存",
-        description = notice or "仅重读缓存。添加后需打开账号开关。同平台已选缓存优先，离线不回退。关闭本插件同步不影响 Magpie 自身。",
-        actions = { prefs.action { label = "发现账号", on_click = discover, loading = discovery ~= nil,
+        description = hint,
+        actions = { prefs.action { label = "读取账号", on_click = function() discover(); ctx.session:set {} end, loading = discovery ~= nil,
             disabled = not s.sync or not s.magpie } }, children = list }
 end
 
@@ -1170,6 +1221,7 @@ island.preferences { mount = function(ctx)
     -- 从托盘直接打开设置时可能还没有呈现过胶囊。
     session = ctx.session
     schedule()
+    first_discovery()
     -- 只替换密钥时槽名不变，宿主会合并相同的 settings。提交成功后立即清掉旧账号的余额。
     local commit = ctx.config.commit
     ctx.config.commit = function(draft)
