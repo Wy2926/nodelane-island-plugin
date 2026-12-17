@@ -201,11 +201,10 @@ fn fixture(settings: &str) -> Fixture {
     .unwrap();
     let root = f.dir.join("plugins");
     fs::create_dir_all(root.join("quota.store/logos")).unwrap();
-    for name in [
-        "codex", "claude", "agy", "deepseek", "kimi", "stepfun", "mimo",
-    ] {
-        let file = format!("quota.store/logos/{name}.png");
-        fs::copy(format!("../../plugins/{file}"), root.join(file)).unwrap();
+    for entry in fs::read_dir("../../plugins/quota.store/logos").unwrap() {
+        let entry = entry.unwrap();
+        let path = root.join("quota.store/logos").join(entry.file_name());
+        fs::copy(entry.path(), path).unwrap();
     }
     fs::copy(
         "../../plugins/quota.store/icon.png",
@@ -403,11 +402,27 @@ fn first_open_discovers_accounts_and_can_enable_readable_ones_together() {
     assert!(labels.contains("¥8.12"));
     assert!(!labels.contains("private-"));
     assert!(rx.try_recv().is_err());
-    let PrefsNode::Action(enable) = children[2].content() else {
+    let PrefsNode::Action(enable) = children[1].content() else {
         panic!()
     };
     assert!(session.action(enable.on_click.clone(), None));
-    let _saved = page(&session);
+    let saved = page(&session);
+    let PrefsNode::Section { children, .. } = saved.tabs[1].children[0].content() else {
+        panic!()
+    };
+    let PrefsNode::Collection { items, .. } = children[1].content() else {
+        panic!()
+    };
+    assert_eq!(items.len(), 3);
+    assert!(items[0].on_toggle.is_some());
+    assert!(session.action(items[1].on_edit.clone().unwrap(), None));
+    let editor = page(&session);
+    let PrefsNode::Section { title, actions, .. } = editor.tabs[1].children[0].content() else {
+        panic!()
+    };
+    assert_eq!(title, "WorkBuddy 2");
+    assert!(session.action(actions[0].on_click.clone(), None));
+    let _accounts = page(&session);
     let draft = rx.try_recv().unwrap();
     let linked = draft.settings["linked"].as_array().unwrap();
     assert_eq!(linked.len(), 3);

@@ -3,7 +3,7 @@
 @id          quota
 @name        AI 额度
 @description 订阅、积分与余额，可选读取本机 Magpie 缓存，按平台和账号控制同步
-@version     0.3.1
+@version     0.3.2
 @author      NodeLane
 @api         1
 @min_host    0.4.4
@@ -14,7 +14,7 @@
 sync = { type = "toggle", label = "启用额度同步", default = true }
 automatic = { type = "toggle", label = "可见时自动刷新", default = true }
 background_cli = { type = "toggle", label = "允许自动刷新启动 CLI（Antigravity、Codex 回退）", default = true }
-magpie = { type = "toggle", label = "读取本机 Magpie 缓存", default = false }
+magpie = { type = "toggle", label = "同步 Magpie 额度", default = false }
 port = { type = "number", label = "127.0.0.1 端口", default = 3425, min = 1, max = 65535, step = 1 }
 linked = { type = "custom", label = "缓存账号", default = [] }
 muted = { type = "custom", label = "暂停的缓存平台", default = [] }
@@ -444,9 +444,49 @@ local function query(id, account, done, allow_cli)
     end
 end
 
-local providers = { workbuddy = "WorkBuddy", ["trae-cn"] = "TRAE CN", ["trae-global"] = "TRAE",
-    ["qoder-cn"] = "Qoder CN", ["minimax-code"] = "MiniMax", xiaomi = "MiMo", volcengine = "火山",
-    ["stepfun-cn"] = "阶跃星辰", deepseek = "DeepSeek", antigravity = "Antigravity" }
+-- 图标与采集来源分开。网关返回的 provider 和用户别名都不能直接拼成文件路径。
+local brands = {}
+local function brand(icon, name, tint, aliases)
+    local b = { icon = icon, name = name, tint = tint }
+    brands[icon] = b
+    for _, id in ipairs(aliases or {}) do brands[id] = b end
+end
+brand("workbuddy", "WorkBuddy", "#26DFA3", { "work-buddy" })
+brand("trae", "TRAE", "#44ED91", { "trae-global" })
+brand("qoder", "Qoder", "#44DE87", { "qoder-cn", "qoder-global" })
+brand("minimax", "MiniMax", "#FF6086", { "minimax-code", "minimax-cn", "minimax-coding-plan" })
+brand("mimo", "MiMo", "#FF984A", { "xiaomi", "xiaomimimo", "mimocode" })
+brand("volcengine", "火山引擎", "#489CFF", { "ark", "volcengine-code" })
+brand("stepfun", "阶跃星辰", "#42AEFF", { "stepfun-cn", "stepfun-global" })
+brand("deepseek", "DeepSeek", "#588FFF", { "deepseek-cn" })
+brand("modelscope", "魔搭社区", "#9384FF")
+brand("kk", "KK API", "#DE76FD", { "kk-api" })
+brand("apikey", "APIKEY.FUN", "#FF974C", { "apikey-fun" })
+brand("aigcdesk", "AIGCDesk", aqua)
+brand("glm", "智谱 GLM", "#7396FF", { "zhipu", "zhipu-code", "bigmodel", "glm-code" })
+brand("zai", "Z.ai", aqua, { "zai-code" })
+brand("kimi", "Kimi", "#489CFF", { "kimi-code", "moonshot", "kimi-cn" })
+brand("bailian", "阿里云百炼", "#38DBE9", { "aliyun", "alibaba", "alibabacloud" })
+brand("qwen", "通义千问", "#9282FE", { "qwen-code" })
+brand("doubao", "豆包", "#609DFF")
+brand("codebuddy", "CodeBuddy", "#9482FF", { "codebuddy-cn", "codebuddy-global" })
+brand("hunyuan", "混元", "#47C1FF")
+brand("siliconcloud", "硅基流动", "#A382FF", { "siliconflow" })
+brand("agy", "Antigravity", aqua, { "antigravity" })
+brand("gemini", "Gemini", "#78AAFF", { "google", "gemini-cli" })
+brand("codex", "Codex", pink, { "openai-codex" })
+brand("claude", "Claude", lime, { "anthropic", "claude-code" })
+brand("openai", "OpenAI", aqua)
+brand("cursor", "Cursor", aqua)
+brand("githubcopilot", "GitHub Copilot", aqua, { "github-copilot", "copilot" })
+brand("kiro", "Kiro", "#B389FF")
+brand("openrouter", "OpenRouter", lime)
+local function provider_name(id)
+    if id == "trae-cn" then return "TRAE CN" end
+    if id == "qoder-cn" then return "Qoder CN" end
+    return brands[id] and brands[id].name or id
+end
+brands["trae-cn"] = brands.trae
 local equivalent = { antigravity = "agy", agy = "agy", codex = "codex", claude = "claude",
     deepseek = "deepseek", xiaomi = "mimoplan", ["minimax-code"] = "minimax",
     ["stepfun-cn"] = "stepfun", glm = "glm", ["zhipu-code"] = "glm" }
@@ -480,10 +520,9 @@ local function configure()
     for _, id in ipairs(direct) do table.insert(plans, id) end
     for _, a in ipairs(selected(island.settings)) do
         local id = "cache-" .. a.id
-        local peer = equivalent[a.provider]
-        local src = sources[peer] or {}
-        sources[id] = { name = plan_name(a.alias) or providers[a.provider] or a.provider,
-            cache = true, tint = src.tint or aqua, logo = src.logo or peer }
+        local b = brands[a.provider]
+        sources[id] = { name = plan_name(a.alias) or provider_name(a.provider),
+            cache = true, tint = b and b.tint or aqua, logo = b and b.icon or "magpie" }
         if a.pinned then table.insert(plans, 1, id) else table.insert(plans, id) end
     end
 end
@@ -493,12 +532,10 @@ local act, refresh, manual, publish, presentation, session
 local preferred = quota.page() or "overview"
 local logos = {}
 local function logo(id, size, key)
-    local cache = key or id .. size
+    local icon = sources[id].logo or id
+    local cache = icon .. ":" .. size .. ":" .. (key or "")
     if not logos[cache] then
-        local src = sources[id]
-        local icon = src.logo or id
-        local file = (sources[icon] and not sources[icon].direct and not sources[icon].cache)
-            and "quota.store/logos/" .. icon .. ".png" or "quota.store/icon.png"
+        local file = "quota.store/logos/" .. icon .. ".png"
         logos[cache] = ui.image(file, {
             key = key, fit = "contain", size = size, corner = 0, fallback = "quota.store/icon.png",
         })
@@ -817,9 +854,9 @@ local function view(s)
     local stamp = s.loading and "刷新中…" or s.stamp and (s.stamp .. " 读取")
     if not leading and stamp then leading = text(stamp, "subtitle", color.secondary) end
     if groups > 1 and not focus then
-        leading = ui.button(text("切换账号组 " .. group .. "/" .. groups, "subtitle"), function()
+        leading = ui.button(text(group .. "/" .. groups .. " ›", "subtitle"), function()
             act:set { group = group % groups + 1 }
-        end, { key = "group" })
+        end, { key = "group", accessible_name = "下一组账号" })
     end
     return {
         compact = { leading = #icons > 0 and ui.hstack(icons) or trailing,
@@ -1076,7 +1113,7 @@ collect_candidates = function(items, failure)
             elseif not seen[pin] and not muted(settings, provider) then
                 seen[pin] = true
                 local suffix = pin:match("([%w][%w][%w])$")
-                local name = (providers[provider] or provider) .. " " .. counts[provider]
+                local name = provider_name(provider) .. " " .. counts[provider]
                 local data, err = account_reading(items, provider, pin)
                 local ready = data ~= nil and not err
                 if ready then usable = usable + 1 end
@@ -1103,105 +1140,183 @@ discover = function()
     end)
 end
 
+-- 页面仅保留导航状态，账号开关、别名和置顶始终从宿主生效设置读取。
+local panel, editing, feedback
 local function cache_settings(ctx)
     local s = ctx.settings
-    local list = { prefs.setting { key = "magpie" }, prefs.setting { key = "port" } }
+    local links = object(s.linked)
+    local online = s.sync and s.magpie
+    local function show(next_panel, id)
+        panel, editing, feedback = next_panel, id, nil
+        ctx.session:set {}
+    end
+    local function back()
+        return prefs.action { label = "返回账号", icon = "ChevronLeft", on_click = function() show(nil) end }
+    end
+    local function save(changes, secrets, done)
+        local ok = pcall(ctx.config.commit, { settings = { linked = changes }, secrets = secrets })
+        if ok then
+            feedback = nil
+            if done then panel, editing = nil, nil end
+        else
+            feedback = "保存失败，原设置已保留。请重试或检查 Windows 凭据管理器。"
+        end
+        ctx.session:set {}
+    end
+    local function update(id, field, value)
+        local changes, secrets, found = {}, {}
+        for _, a in ipairs(object(ctx.settings.linked)) do
+            if a.id ~= id then
+                changes[#changes + 1] = a
+            else
+                found = true
+                if field then
+                    local copy = {}
+                    for k, v in pairs(a) do copy[k] = v end
+                    copy[field] = value
+                    changes[#changes + 1] = copy
+                else
+                    secrets[a.slot] = false
+                end
+            end
+        end
+        if found then save(changes, secrets, not field) end
+    end
     local function connect(chosen)
         if not island.settings.sync or not island.settings.magpie then return end
-        local links, secrets, seen = {}, {}, {}
-        for _, saved in ipairs(object(ctx.settings.linked)) do
-            local pin = secret(saved.slot)
+        local changes, secrets, seen = {}, {}, {}
+        for _, a in ipairs(object(ctx.settings.linked)) do
+            local pin = secret(a.slot)
             if pin then seen[pin] = true end
-            links[#links + 1] = saved
+            changes[#changes + 1] = a
         end
         for _, a in ipairs(chosen) do
             if not seen[a.pin] and not muted(ctx.settings, a.provider) then
                 local id = ctx.new_id()
                 local slot = "magpie." .. id
-                links[#links + 1] = { id = id, slot = slot, provider = a.provider, alias = a.alias, enabled = true }
+                changes[#changes + 1] = { id = id, slot = slot, provider = a.provider, alias = a.alias, enabled = true }
                 secrets[slot], seen[a.pin] = a.pin, true
             end
         end
-        if not next(secrets) then return end
-        local ok = pcall(ctx.config.commit, { settings = { linked = links }, secrets = secrets })
-        if ok then
-            candidates = nil
-            notice = s.automatic and "已启用，正在读取缓存" or "已启用，请在 AI 额度页点刷新"
-        else
-            notice = "关联失败，请检查 Windows 凭据管理器后重试"
+        if next(secrets) then save(changes, secrets, true) end
+    end
+    local function platform_toggle(provider)
+        return prefs.toggle { label = provider_name(provider), value = not muted(s, provider),
+            on_change = function(on)
+                local paused = {}
+                for _, v in ipairs(object(ctx.settings.muted)) do
+                    if v ~= provider then paused[#paused + 1] = v end
+                end
+                if not on then paused[#paused + 1] = provider end
+                ctx.config.set("muted", paused)
+            end }
+    end
+    local function section(title, description, actions, children)
+        if feedback then table.insert(children, 1, prefs.callout { title = feedback, tone = "warning" }) end
+        return prefs.section { title = title, description = description, actions = actions, children = children }
+    end
+
+    if panel == "manage" then
+        local platforms, seen = {}, {}
+        for _, a in ipairs(links) do
+            local provider = object(a).provider
+            if type(provider) == "string" and not seen[provider] then
+                seen[provider] = true
+                platforms[#platforms + 1] = platform_toggle(provider)
+            end
         end
+        local children = { prefs.setting { key = "port" } }
+        if #platforms > 0 then
+            children[#children + 1] = prefs.section { title = "平台开关",
+                description = "暂停整个平台会保留各账号的选择。", children = platforms }
+        end
+        return section("连接与平台", "仅访问本机 127.0.0.1，默认端口 3425。", { back() }, children)
+    end
+    local items, enabled, paused = {}, 0, 0
+    for _, a in ipairs(links) do
+        local provider, id = object(a).provider, object(a).id
+        if type(provider) == "string" and type(id) == "string" then
+            local name = plan_name(a.alias) or provider_name(provider)
+            local off = muted(s, provider)
+            if panel == "edit" and editing == id then
+                return section(name, provider_name(provider) .. " · 修改后自动保存", { back() }, {
+                    prefs.text { id = "alias-" .. id, label = "显示名称", value = name,
+                        on_change = function(v)
+                            if plan_name(v) then update(id, "alias", v)
+                            else feedback = "名称不能为空或过长，请换一个短名称。"; ctx.session:set {} end
+                        end },
+                    prefs.toggle { label = "置顶显示", value = a.pinned == true,
+                        on_change = function(on) update(id, "pinned", on) end },
+                    prefs.confirm { label = "解除关联", title = "解除 " .. name .. " 的关联？",
+                        message = "将从灵动岛移除这个账号，Magpie 中的登录不受影响。",
+                        on_click = function() update(id) end },
+                })
+            end
+            if off then paused = paused + 1 end
+            local active = online and not off and a.enabled
+            if active then enabled = enabled + 1 end
+            local row = rows["cache-" .. id]
+            local value = not online and "同步已暂停" or off and "平台已暂停" or not a.enabled and "已隐藏"
+                or row and preview_value(row.data, row.error) or batch and "读取中…" or "等待读取"
+            local badges = {}
+            if a.pinned then badges[1] = prefs.badge { text = "置顶", tone = "accent" } end
+            items[#items + 1] = prefs.entity_item { id = id, title = name, subtitle = value, badges = badges,
+                status_tone = active and row and row.error and "warning" or "neutral",
+                enabled = a.enabled == true, on_edit = function() show("edit", id) end,
+                on_toggle = function(on) update(id, "enabled", on) end }
+        end
+    end
+
+    local function find()
+        if discovery or not online then return end
+        panel, feedback = "add", nil
+        discover()
         ctx.session:set {}
     end
-    local ready = {}
-    for _, a in ipairs(candidates or {}) do
-        if a.ready then ready[#ready + 1] = a end
+    local manage = prefs.action { label = "连接与平台", on_click = function() show("manage") end }
+    local list = { prefs.setting { key = "magpie" } }
+    if not online then
+        return section("Magpie 账号", not s.sync and "请先在 AI 额度页启用同步。" or "开启后从本机读取额度，已关联账号会保留。",
+            { manage }, list)
     end
+    if #items > 0 and panel ~= "add" then
+        local hint = "已启用 " .. enabled .. " / " .. #items
+        if paused > 0 then hint = hint .. "    " .. paused .. " 个账号随平台暂停" end
+        if not s.automatic then hint = hint .. "    仅手动刷新" end
+        list[#list + 1] = prefs.collection { id = "linked", items = items }
+        return section("Magpie 账号", hint, {
+            prefs.action { label = "添加账号", on_click = find, disabled = batch ~= nil }, manage,
+        }, list)
+    end
+
+    local ready, available, other = {}, {}, {}
+    for i, a in ipairs(candidates or {}) do
+        local target = a.ready and available or other
+        if a.ready then ready[#ready + 1] = a end
+        target[#target + 1] = prefs.entity_item { id = "found-" .. i, title = a.label, subtitle = a.value,
+            enabled = false, on_toggle = function(on) if on then connect({ a }) end end }
+    end
+    if #items > 0 then list = {} end
+    local actions = { #items > 0 and back() or manage,
+        prefs.action { label = "读取账号", on_click = find, loading = discovery ~= nil, disabled = batch ~= nil } }
     if #ready > 0 then
         list[#list + 1] = prefs.action { label = "一键显示可用账号（" .. #ready .. "）", style = "primary",
             on_click = function() connect(ready) end }
+        list[#list + 1] = prefs.collection { id = "available", items = available }
     end
-    for _, a in ipairs(candidates or {}) do
-        list[#list + 1] = prefs.toggle { label = a.label .. " · " .. a.value, value = false,
-            on_change = function(on) if on then connect({ a }) end end }
+    if #other > 0 then
+        list[#list + 1] = prefs.section { title = "暂时没有新读数",
+            children = { prefs.collection { id = "unavailable", items = other } } }
     end
-    local function update(index, key, value, remove)
-        local links, secrets = {}, {}
-        for i, a in ipairs(object(ctx.settings.linked)) do
-            if i == index and remove then
-                secrets[a.slot] = false
-            else
-                local copy = {}
-                for k, v in pairs(a) do copy[k] = v end
-                if i == index then copy[key] = value end
-                links[#links + 1] = copy
-            end
-        end
-        ctx.config.commit { settings = { linked = links }, secrets = secrets }
-        ctx.session:set {}
-    end
-    local shown = {}
-    for i, a in ipairs(object(s.linked)) do
-        local provider = object(a).provider
-        if type(provider) == "string" and type(a.id) == "string" then
-            if not shown[provider] then
-                shown[provider] = true
-                list[#list + 1] = prefs.toggle { label = (providers[provider] or provider) .. " 平台",
-                    value = not muted(s, provider), on_change = function(on)
-                        local next_muted = {}
-                        for _, v in ipairs(object(ctx.settings.muted)) do
-                            if v ~= provider then table.insert(next_muted, v) end
-                        end
-                        if not on then table.insert(next_muted, provider) end
-                        ctx.config.set("muted", next_muted)
-                    end }
-            end
-            local name = plan_name(a.alias) or provider
-            list[#list + 1] = prefs.section { title = name,
-                description = s.sync and s.magpie and a.enabled and not muted(s, provider)
-                    and status("cache-" .. a.id) or "已暂停",
-                children = {
-                    prefs.toggle { label = "同步此账号", value = a.enabled == true,
-                        on_change = function(on) update(i, "enabled", on) end },
-                    prefs.text { id = "alias-" .. a.id, label = "别名", value = name,
-                        on_change = function(v) update(i, "alias", plan_name(v) or name) end },
-                    prefs.toggle { label = "置顶", value = a.pinned == true,
-                        on_change = function(on) update(i, "pinned", on) end },
-                    prefs.confirm { label = "解除关联", title = "解除 " .. name .. " 的关联？",
-                        message = "仅移除本插件的关联，不影响 Magpie。", on_click = function() update(i, nil, nil, true) end },
-                } }
-        end
-    end
-    local hint = not s.sync and "请先在 AI 额度页启用同步" or not s.magpie and "打开下方开关，读取本机账号与额度"
-        or discovery and "正在读取本机账号…" or notice or "点读取账号查看缓存，打开账号开关即可显示在岛上"
-    return prefs.section { title = "Magpie 本机缓存",
-        description = hint,
-        actions = { prefs.action { label = "读取账号", on_click = function() discover(); ctx.session:set {} end, loading = discovery ~= nil,
-            disabled = not s.sync or not s.magpie } }, children = list }
+    local hint = discovery and "正在读取本机账号…" or notice or "点读取账号查看本机缓存，选择要显示的账号。"
+    if notice == "Magpie 离线" then hint = "无法连接 Magpie，请检查运行状态及端口后重新读取。" end
+    return section("添加 Magpie 账号", hint, actions, list)
 end
 
 local mount = f.page {
     close = function()
         clear_discovery()
+        panel, editing, feedback = nil, nil, nil
         session = nil
         if not presentation then stop(); publish() end
     end,
@@ -1214,7 +1329,7 @@ local mount = f.page {
                 items[#items + 1] = prefs.setting { key = id }
                 if ctx.settings[id] then found[#found + 1] = sources[id].name .. " " .. (blocked[id] and "缓存优先" or status(id)) end
             end
-            return prefs.section { title = "本机订阅", description = table.concat(found, "   "),
+            return prefs.section { title = "同步与本机订阅", description = table.concat(found, "   "),
                 actions = { prefs.action { label = "刷新", icon = "Refresh", loading = batch ~= nil,
                     disabled = not ctx.settings.sync, on_click = manual } },
                 children = items }
@@ -1223,12 +1338,12 @@ local mount = f.page {
         function()
             local list = { prefs.setting { key = "environment" } }
             for _, id in ipairs(wallets) do
-                list[#list + 1] = prefs.setting { key = "env_" .. id }
+                if island.settings.environment then list[#list + 1] = prefs.setting { key = "env_" .. id } end
                 if rows[id] and rows[id].environment then
                     list[#list + 1] = prefs.key_value { label = sources[id].name, value = status(id) }
                 end
             end
-            return prefs.stack { children = list }
+            return prefs.section { title = "环境变量", children = list }
         end,
     } }, { id = "cache", title = "Magpie", children = { cache_settings } } },
 }
