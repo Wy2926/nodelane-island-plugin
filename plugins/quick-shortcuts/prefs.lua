@@ -211,7 +211,7 @@ function M.mount(hooks)
     local cfg = cfg_now()
     local stats = hooks.model.stats()
     local columns = math.floor(tonumber(cfg.columns) or 6)
-    local per_page = columns * 2
+    local per_page = columns
     return prefs.stack {
       id = "appearance_root",
       children = {
@@ -250,7 +250,7 @@ function M.mount(hooks)
         prefs.callout {
           id = "layout_note",
           title = "当前版面",
-          message = ("每页最多显示 %d 个图标（%d 列 × 2 行）。分组较多时请合并或调整顺序，确保常用分组落在前 8 页内。"):format(
+          message = ("每页显示 %d 个图标（%d 列 × 1 行），图标更大、名称更清楚。分组较多时请合并或调整顺序，确保常用分组落在前 8 页内。"):format(
             per_page, columns),
         },
       },

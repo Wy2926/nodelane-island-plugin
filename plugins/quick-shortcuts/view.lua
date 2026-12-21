@@ -7,11 +7,11 @@ local ACCENT = "#FF9F0A"
 local ALL_APPS = "\238\156\157" -- U+E71D，Win10/11 共有的应用网格字形
 local ICON_PATH = "quick-shortcuts.store/icon.png"
 local BODY_WIDTH = 432
-local ICON_SIZE = 40
-local TILE_GAP = 6
-local ROW_GAP = 4
-local NAMED_TILE_HEIGHT = 66
-local PLAIN_TILE_HEIGHT = 50
+local ICON_SIZE = 64
+local TILE_GAP = 10
+local ROW_GAP = 8
+local NAMED_TILE_HEIGHT = 134
+local PLAIN_TILE_HEIGHT = 134
 
 local function brand_icon(size, key)
   local ok, view = pcall(ui.image, ICON_PATH, { key = key, size = size, fit = "contain" })
@@ -78,18 +78,19 @@ end
 
 local function tile(item, entry, hooks, width)
   local show_names = hooks.model.show_names()
+  -- 单行图标格撑满 140 DIP 的底部区域，避免面板上下留出大片空白。
   local body = {
     align = "center",
-    spacing = 3,
+    spacing = show_names and 8 or 0,
     frame = { w = "fill" },
-    padding = { top = 4, bottom = 2, left = 2, right = 2 },
+    padding = { top = show_names and 21 or 35, bottom = show_names and 21 or 35, left = 2, right = 2 },
   }
   body[#body + 1] = icon_view(item, entry, ICON_SIZE)
   if show_names then
     -- 用 max_w 而非固定 w：短名称保持自身宽度，才能被上方居中的 vstack 对齐到图标正下方。
     body[#body + 1] = ui.text(item.name, {
       key = "name:" .. item.id,
-      style = "caption",
+      style = "title",
       frame = { max_w = width - 4 },
       truncate = "tail",
     })
@@ -125,8 +126,14 @@ local function build_page(page, hooks)
 end
 
 function M.build(state, hooks)
+  -- 任务栏胶囊更高（宿主提供 46 DIP），图标与标题随之放大并垂直居中。
   local compact = {
-    leading = ui.hstack { frame = { w = "fit" }, spacing = 0, brand_icon(24, "compact-icon") },
+    leading = ui.hstack {
+      frame = { w = "fit" },
+      spacing = 6,
+      brand_icon(30, "compact-icon"),
+      ui.text("快捷打开", { key = "compact-title", style = "title" }),
+    },
   }
   local minimal = brand_icon(22, "minimal-icon")
   local pages = hooks.model.pages()

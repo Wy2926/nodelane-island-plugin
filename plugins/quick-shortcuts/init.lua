@@ -24,12 +24,12 @@ default = []
 [columns]
 type = "select"
 label = "每行图标数"
-default = 6
+default = 4
 style = "segmented"
 options = [
+  { value = 3, label = "3 列" },
   { value = 4, label = "4 列" },
   { value = 5, label = "5 列" },
-  { value = 6, label = "6 列" },
 ]
 
 [show_names]

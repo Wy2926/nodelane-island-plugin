@@ -20,7 +20,7 @@ local MAX_NET_ICON_BYTES = 2 * 1024 * 1024
 local MAX_CUSTOM_ICON_BYTES = 8 * 1024 * 1024
 local MAX_HTML_BYTES = 2 * 1024 * 1024
 local MAX_PAGES = 8
-local ROWS_PER_PAGE = 2
+local ROWS_PER_PAGE = 1
 local UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
   .. "Chrome/126.0.0.0 Safari/537.36 NodeLaneIsland"
 
@@ -29,7 +29,7 @@ local state = {
   groups = {},
   items = {},
   cache = {},
-  columns = 6,
+  columns = 4,
   show_names = true,
   online_favicon = true,
   dir = nil,
