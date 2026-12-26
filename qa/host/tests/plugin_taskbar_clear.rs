@@ -1,6 +1,6 @@
 #[allow(dead_code)]
-#[path = "common/files.rs"]
-mod files;
+#[path = "common/theme.rs"]
+mod theme;
 
 use island_core::{
     DockPosition, Stage,
@@ -13,14 +13,8 @@ use island_core::{
     },
     view::{Color, Rect},
 };
-use island_script::{PluginRouter, RuntimePaths, Supervisor};
-use std::{fs, sync::mpsc, time::Duration};
-
-fn contrast(background: Color, ink: Color, minimum: f32) {
-    assert_eq!((background.a, ink.a), (255, 255));
-    let ratio = background.contrast_on_black() / ink.contrast_on_black();
-    assert!(ratio.max(1. / ratio) >= minimum, "{background:?} / {ink:?}");
-}
+use std::{fs, time::Duration};
+use theme::contrast;
 
 fn check_appearance(theme: &Theme, light: bool) {
     assert_eq!(theme.is_light(), light);
@@ -59,26 +53,8 @@ fn check_appearance(theme: &Theme, light: bool) {
 
 #[test]
 fn taskbar_follows_system_accepts_overrides_and_withdraws_on_unload() {
-    let root = files::Files::with_plugins("Island taskbar clear");
-    let plugins = root.dir.join("plugins");
-    let file = plugins.join("taskbar-clear.lua");
-    fs::copy("../../plugins/taskbar-clear/init.lua", &file).unwrap();
-    let paths = RuntimePaths {
-        config_dir: root.dir.clone(),
-        development: Some(plugins),
-        state_dir: root.dir.join("state"),
-        shadow_root: root.dir.join("shadow"),
-    };
-    let (tx, rx) = mpsc::channel();
-    // SAFETY: 隔离目录只加载本仓库的主题，不操作真实任务栏。
-    let host = unsafe {
-        Supervisor::start(paths, PluginRouter::default(), move |input| match input {
-            Input::Theme(theme) => tx.send(theme).is_ok(),
-            _ => true,
-        })
-    }
-    .unwrap();
-    let next = || rx.recv_timeout(Duration::from_secs(8)).unwrap();
+    let (root, file) = theme::install("taskbar-clear");
+    let (host, next) = theme::start(&root);
     let initial = next().unwrap();
     assert!(initial.palette.is_some() && initial.shader.is_some());
     assert!(!initial.backdrop && !initial.animated && initial.divider.is_none());

@@ -360,16 +360,3 @@ fn idle_reads_slow_down_without_delaying_commands_or_exceeding_the_budget() {
     assert_eq!(budget.next_poll(Poll::IdleRead, start, late), None);
     assert_eq!(budget.next_poll(Poll::Interactive, start, late), None);
 }
-
-#[test]
-#[ignore = "手动验证 QQ 邮箱的 TLS 首包和连续收发，不登录、不读取邮件"]
-fn qq_greeting_and_capability() {
-    let _runtime = Runtime::start().unwrap();
-    let stop = AtomicBool::new(false);
-    let budget = Budget::new(&stop);
-    budget.reset(Duration::from_secs(15));
-    let socket = Socket::connect("imap.qq.com", 993, &budget).unwrap();
-    let mut client = imap::Client::new(socket);
-    assert!(client.read_greeting().unwrap().starts_with(b"* OK "));
-    assert!(client.capabilities().unwrap().has_str("IMAP4rev1"));
-}

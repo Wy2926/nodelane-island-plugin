@@ -34,8 +34,9 @@ fn rejects_invalid_profiles_and_grants() {
     ] {
         assert!(!session::valid(id));
     }
-    for value in [&[13][..], &[65, 0, 66], &[59]] {
-        assert!(session::Grant::new("session", value, 0, "test").is_err());
+    for value in ["", "\r", "a\r\nX: injected", "x\0y", "x;y"] {
+        let value = value.encode_utf16().collect::<Vec<_>>();
+        assert!(session::Grant::new("session", &value, 0, "test").is_err());
     }
     for agent in ["", " ", "agent\r\nX: injected", "agent\0other"] {
         assert!(session::Grant::new("session", &[65], 0, agent).is_err());
@@ -317,10 +318,6 @@ fn run(id: &str) {
     assert_eq!(info.TotalProcesses, 1);
     let views = login::ENVIRONMENTS.load(std::sync::atomic::Ordering::Relaxed);
     assert_eq!(views, 0);
-    println!(
-        "3 syncs, reload, HTTP 302/401/403/429, HTML/JSON challenges, disconnect, cancel, logout and unload; WebView2 environments = {views}, child processes = {}",
-        info.TotalProcesses - 1
-    );
 }
 
 #[test]
@@ -338,7 +335,7 @@ fn native_sync_and_cleanup_spawn_no_browser() {
     let dir = std::env::temp_dir().join(&id);
     std::fs::create_dir(&dir).unwrap();
     let status = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", thread::current().name().unwrap(), "--nocapture"])
+        .args(["--exact", thread::current().name().unwrap()])
         .env(TEST, &id)
         .env("LOCALAPPDATA", &dir)
         .status()

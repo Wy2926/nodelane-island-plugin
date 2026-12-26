@@ -17,8 +17,8 @@ use activity::{button, click, expanded, present, step, view_after};
 use forms::{change, collection, notice, press, rows};
 use island_core::{
     activity::{
-        ActivityId, AlertEndReason, AlertSnapshot, ChannelPolicy, HostCommand, Presentation,
-        Residency,
+        ActivityId, ActivitySnapshot, AlertEndReason, AlertSnapshot, ChannelPolicy, HostCommand,
+        Presentation, Residency,
     },
     arbiter::Owner,
     layout::{self, CompactKind, Layout, Monospace, Paint, Slot},
@@ -34,11 +34,13 @@ use island_script::{PluginEvent, PluginHost, PrefsSession, UnloadResult};
 use prefs::page;
 use std::{
     fs,
-    sync::{Arc, mpsc},
+    path::PathBuf,
+    sync::{Arc, LazyLock, mpsc},
     time::Duration,
 };
 use support::{Fixture, next};
 
+const EMPTY: &str = "[plugins.stocks.settings]\nwatchlist=[]";
 const WATCH: &str = r#"
 [plugins.stocks.settings]
 provider = "tencent"
@@ -126,9 +128,6 @@ island.on("step", function(input)
     elseif cmd == "no_min" then assert(not pending.minutes)
     elseif cmd == "idle" then assert(not next(pending))
     elseif cmd == "lunch" then assert(not pending.quotes and not pending.sina and not pending.minutes)
-    elseif cmd == "fail" then take("quotes")(nil, "timeout")
-    elseif cmd == "fail_sina" then take("sina")(nil, "timeout")
-    elseif cmd == "fail_minutes" then take("minutes")(nil, "timeout")
     elseif cmd == "timeout" then take(arg)(nil, "timeout")
     elseif cmd == "late_search" then
         assert(late.catalog)(nil, "timeout")
@@ -207,18 +206,21 @@ fn activity_id() -> ActivityId {
 }
 
 fn fixture(settings: &str) -> Fixture {
+    static DLL: LazyLock<PathBuf> = LazyLock::new(|| cdylib::build(&["json"], false));
     let f = Fixture::new();
     fs::write(f.dir.join("config.toml"), settings).unwrap();
     let dir = f.dir.join("plugins/stocks");
     fs::create_dir_all(dir.join("island")).unwrap();
-    fs::copy(
-        cdylib::build(&["json"], false).join("island_json.dll"),
-        dir.join("island/json.dll"),
-    )
-    .unwrap();
+    // 多文件插件以入口所在目录为模块搜索根。
+    f.install_with_http("stocks", HTTP);
+    fs::rename(f.dir.join("plugins/stocks.lua"), dir.join("init.lua")).unwrap();
+    fs::copy(DLL.join("island_json.dll"), dir.join("island/json.dll")).unwrap();
     for file in fs::read_dir("../../plugins/stocks").unwrap() {
         let file = file.unwrap();
-        if file.path().extension().is_some_and(|ext| ext == "lua") {
+        if file.path().extension().is_some_and(|ext| ext == "lua")
+            && file.file_name() != "cache.lua"
+            && file.file_name() != "init.lua"
+        {
             fs::copy(file.path(), dir.join(file.file_name())).unwrap();
         }
     }
@@ -228,14 +230,6 @@ fn fixture(settings: &str) -> Fixture {
         "local data; return { read = function() return data end, write = function(bytes) data = bytes; return true end }",
     )
     .unwrap();
-    let path = dir.join("init.lua");
-    let mut entry = fs::read_to_string(&path).unwrap();
-    let start = entry.find("]]").unwrap() + 2;
-    entry.insert_str(
-        start,
-        &format!("\npackage.preload['island.http'] = function()\n{HTTP}\nend\n"),
-    );
-    fs::write(path, entry).unwrap();
     f
 }
 
@@ -287,13 +281,11 @@ fn hover_chart(host: &PluginHost, v: &Layout, point: Option<(f32, f32)>) {
 
 fn triggered(host: &PluginHost, prices: &str) -> AlertSnapshot {
     step(host, "tick");
-    assert!(host.send(
-        "stocks",
-        PluginEvent::Custom {
-            name: "step".into(),
-            payload: Some(format!("alert {prices}").into_bytes()),
-        }
-    ));
+    send_bytes(host, "alert", prices.as_bytes());
+    next_alert(host)
+}
+
+fn next_alert(host: &PluginHost) -> AlertSnapshot {
     assert!(matches!(next(host), HostCommand::Upsert(s) if s.active));
     let HostCommand::Alert(a) = next(host) else {
         panic!("缺少预警")
@@ -408,7 +400,7 @@ fn quotes_selection_minute_cancellation_and_unload() {
     click(&host, &missing, "返回自选总览");
     let ov = view_after(&host, "no_min");
     click(&host, &ov, "查看平安银行");
-    view_after(&host, "expect sz000001");
+    step(&host, "expect sz000001").unwrap();
     present(&host, None);
     assert!(step(&host, "late {}").is_none());
     // 重新展开回到首屏自选总览。
@@ -418,11 +410,11 @@ fn quotes_selection_minute_cancellation_and_unload() {
     click(&host, &v, "刷新行情");
     step(&host, "expect sz000001,sh510300,sh000001,bj920001");
     // 设置清空同时撤回两种请求和计时器。再次启用，在请求中直接卸载。
-    activity::change(&mut host, "watchlist=[]".parse().unwrap());
+    activity::change(&mut host, toml::toml! { watchlist = [] });
     assert!(has(&view_after(&host, "idle"), "还没有自选"));
     activity::change(
         &mut host,
-        "watchlist=[{id='a',code='600519'}]".parse().unwrap(),
+        toml::toml! { watchlist = [{id="a", code="600519"}] },
     );
     step(&host, "expect sh600519");
     assert_eq!(host.unload("stocks"), UnloadResult::Exited);
@@ -442,7 +434,7 @@ fn quote_colors_follow_the_sign_of_the_displayed_price() {
         matches!(&button(&overview, "查看平安银行").paint, Paint::Button(b) if b.plain && b.bounds)
     );
     click(&host, &overview, "查看平安银行");
-    view_after(&host, "expect sz000001");
+    step(&host, "expect sz000001").unwrap();
     let live = view_after(
         &host,
         r#"minutes {"code":0,"data":{"sz000001":{"data":{"date":"20261217","data":["0930 9.90 10","1000 10.10 15"]}}}}"#,
@@ -507,16 +499,17 @@ watchlist = [
     present(&host, Some(Presentation::Expanded));
     let ov = view_after(&host, "rotation 0");
     click(&host, &ov, "查看沪深300ETF");
-    view_after(&host, "expect sh510300");
-    activity::change(&mut host, "rotate_interval=9".parse().unwrap());
+    step(&host, "expect sh510300").unwrap();
+    activity::change(&mut host, toml::toml! { rotate_interval = 9 });
     let q = step(&host, "rotation 0").unwrap();
     assert_eq!(q.views.expanded.header_height, Some(44.));
     assert!(has(&expanded(&q), "SH510300"));
     step(&host, "no_qt");
-    view_after(
+    step(
         &host,
         r#"minutes {"code":0,"data":{"sh510300":{"data":{"date":"20261217","data":[]}}}}"#,
-    );
+    )
+    .unwrap();
     present(&host, Some(Presentation::Compact));
     step(&host, "rotation 9000");
     let q = step(&host, "rotate").unwrap();
@@ -528,14 +521,12 @@ watchlist = [
     step(&host, "rotation 0");
     present(&host, Some(Presentation::Minimal));
     step(&host, "rotation 9000");
-    activity::change(&mut host, "auto_rotate=false".parse().unwrap());
+    activity::change(&mut host, toml::toml! { auto_rotate = false });
     step(&host, "rotation 0");
     step(&host, "lunch");
     activity::change(
         &mut host,
-        "auto_rotate=true\nwatchlist=[{id='bank',code='000001'}]"
-            .parse()
-            .unwrap(),
+        toml::toml! { auto_rotate = true watchlist = [{id="bank", code="000001"}] },
     );
     step(&host, "rotation 0");
     assert_eq!(host.unload("stocks"), UnloadResult::Exited);
@@ -561,7 +552,7 @@ fn overview_reflows_all_24_symbols_and_keeps_the_selected_page() {
     let mut q = step(&host, "no_min").unwrap();
     for (columns, page) in [(1, 5), (2, 2), (3, 1)] {
         if columns != 1 {
-            activity::change(&mut host, format!("columns={columns}").parse().unwrap());
+            activity::change(&mut host, toml::toml! { columns = columns });
             q = step(&host, "lunch").unwrap();
         }
         assert!(matches!(&q.views.expanded.bottom.as_ref().unwrap().kind,
@@ -667,10 +658,10 @@ watchlist = [{id="bank",code="000001",upper="10.20"}, {id="gold",code="AU0"}]"#,
     );
     let mut host = f.start();
     step(&host, "quotes 10.10 4.000");
-    step(&host, "fail_sina");
+    step(&host, "timeout sina");
     step(&host, "tick 1797478180");
     step(&host, "quotes 10.10 4.000");
-    step(&host, "fail_sina");
+    step(&host, "timeout sina");
     // 11:29:55 腾讯先回，新浪尚未回。到 11:30 即使仍在等待，也必须退出活跃。
     step(&host, "tick");
     assert!(step(&host, "quotes 10.20 4.000").is_none());
@@ -679,7 +670,7 @@ watchlist = [{id="bank",code="000001",upper="10.20"}, {id="gold",code="AU0"}]"#,
     let compact = layout::compact(&q.views, 1280., CompactKind::Single, None, &Monospace);
     assert!(!q.active && has(&expanded(&q), "午休"));
     assert!(has(&compact, "+2.00%") && !has(&compact, "平安银行") && !has(&compact, "10.20"));
-    assert!(!step(&host, "fail_sina").unwrap().active);
+    assert!(!step(&host, "timeout sina").unwrap().active);
     step(&host, "tick 1797478260");
     step(&host, "lunch");
     // 午后 13:00 只有 A 股重新开盘。上午未发出的提醒不能占用当日去重名额。
@@ -735,7 +726,7 @@ watchlist = [
     assert!(has(&v, "+2.30%") && has(&v, "+0.23"));
     // 返回总览：北京 11:45 只有港股还在交易，不能把其他市场当缺报，也不应重拉美股分时。
     click(&host, &v, "返回自选总览");
-    let _ = view_after(&host, "no_min");
+    step(&host, "no_min").unwrap();
     step(&host, "tick 1797479100");
     step(&host, "expect r_hk00700");
     let q = step(&host, "quotes hk 10.200 2026/12/17 11:45:00").unwrap();
@@ -745,8 +736,8 @@ watchlist = [
     let compact = layout::compact(&q.views, 1280., CompactKind::Single, None, &Monospace);
     assert!(has(&compact, "收盘") && has(&compact, "+2.30%"));
     step(&host, "lunch");
-    let a = triggered(&host, "hk 10.300 2026/12/17 11:45:15");
-    assert!(has(&banner(&a), "涨至 10.3") && has(&banner(&a), "HKD"));
+    let v = banner(&triggered(&host, "hk 10.300 2026/12/17 11:45:15"));
+    assert!(has(&v, "涨至 10.3") && has(&v, "HKD"));
     step(&host, "tick 1797480120");
     step(&host, "lunch");
     step(&host, "tick 1797494760");
@@ -779,7 +770,7 @@ fn us_alerts_survive_beijing_midnight_and_expire_at_eastern_midnight() {
     step(&host, "tick 1797541320");
     step(&host, "lunch");
     let v = view_after(&host, "tick 1797570000");
-    let _ = button(&v, "今日盯住涨跌幅 3%");
+    button(&v, "今日盯住涨跌幅 3%");
     assert!(has(&v, "盯盘") && has(&v, "盘前"));
     assert_eq!(host.unload("stocks"), UnloadResult::Exited);
 }
@@ -790,8 +781,8 @@ fn us_open_follows_both_daylight_saving_changes() {
         "[plugins.stocks.settings]\nprovider='tencent'\nwatchlist=[{id='us',code='BRK.B.US'}]",
     );
     let mut host = f.start();
-    step(&host, "fail");
-    step(&host, "fail_sina");
+    step(&host, "timeout quotes");
+    step(&host, "timeout sina");
     // 均为周五或周一 13:30 UTC。冬令时还要一小时开盘，夏令时正好开盘。
     for (tick, day, summer) in [
         (1772803800, "2026-03-06", false),
@@ -819,7 +810,7 @@ fn threshold_edges_grouping_quiet_day_and_recovery() {
     click(&host, &v, "查看沪深300ETF");
     let v = view_after(&host, "tick");
     click(&host, &v, "今日盯住涨跌幅 3%");
-    view_after(&host, "quotes 10.00 4.000");
+    step(&host, "quotes 10.00 4.000").unwrap();
     let a = triggered(&host, "10.20 4.120");
     assert!(has(&banner(&a), "2 只自选触发提醒"));
     assert!(host.route(StageEvent::AlertEnded(
@@ -834,16 +825,14 @@ fn threshold_edges_grouping_quiet_day_and_recovery() {
     step(&host, "quotes 10.21 4.130");
     // 同方向二次越界、主备源均请求失败、缺行及恢复首笔均不应触发。
     step(&host, "tick");
-    assert!(step(&host, "fail").is_none());
+    assert!(step(&host, "timeout quotes").is_none());
     step(&host, "expect_sina sz000001,sh510300,sh000001,bj920001");
-    let failed = view_after(&host, "fail_sina");
+    let failed = view_after(&host, "timeout sina");
     assert!(has(&failed, "上次报价") && has(&failed, "10.21"));
-    step(&host, "tick");
-    step(&host, "quotes - 4.000");
-    step(&host, "tick");
-    step(&host, "quotes 9.70 4.000");
-    step(&host, "tick");
-    step(&host, "quotes 10.00 4.000");
+    for quote in ["quotes - 4.000", "quotes 9.70 4.000", "quotes 10.00 4.000"] {
+        step(&host, "tick");
+        step(&host, quote);
+    }
     let a = triggered(&host, "9.80 4.000");
     let v = banner(&a);
     assert_eq!(a.accent, Some(DOWN));
@@ -960,7 +949,7 @@ fn discreet_mode_and_watchlist_form_validation() {
     );
     activity::change(
         &mut host,
-        "watchlist=[{id='wti',code='WTI.F'}]".parse().unwrap(),
+        toml::toml! { watchlist = [{id="wti", code="WTI.F"}] },
     );
     let p = page(&s);
     press(&s, &p, "手动输入代码");
@@ -978,7 +967,7 @@ fn discreet_mode_and_watchlist_form_validation() {
     assert_eq!(host.unload("stocks"), UnloadResult::Exited);
 }
 
-fn send_sina(host: &PluginHost, cmd: &str, body: &[u8]) {
+fn send_bytes(host: &PluginHost, cmd: &str, body: &[u8]) {
     let mut payload = format!("{cmd} ").into_bytes();
     payload.extend_from_slice(body);
     assert!(host.send(
@@ -988,6 +977,17 @@ fn send_sina(host: &PluginHost, cmd: &str, body: &[u8]) {
             payload: Some(payload),
         }
     ));
+}
+
+// 含 GBK 的最后一路报价应先合并发布，再回执；中间回执和预警单独验证。
+fn sina_quote(host: &PluginHost, body: &[u8]) -> Box<ActivitySnapshot> {
+    send_bytes(host, "sina", body);
+    let HostCommand::Upsert(snapshot) = next(host) else {
+        panic!("缺少合并行情")
+    };
+    assert_eq!(snapshot.id, activity_id());
+    assert!(matches!(next(host), HostCommand::Upsert(r) if r.id.id.as_ref() == "receipt"));
+    snapshot
 }
 
 fn chart_paths(v: &Layout) -> usize {
@@ -1061,7 +1061,7 @@ fn candidate<'a>(p: &'a PrefsPage, code: &str, name: &str, market: &str) -> &'a 
 
 #[test]
 fn empty_watchlist_settings_open_search_and_clear_cancels_the_request() {
-    let f = fixture("[plugins.stocks.settings]\nwatchlist=[]");
+    let f = fixture(EMPTY);
     let (mut host, writes) = f.start_with_drafts();
     let (open, requests) = mpsc::channel();
     assert!(
@@ -1124,7 +1124,7 @@ fn empty_watchlist_settings_open_search_and_clear_cancels_the_request() {
 
 #[test]
 fn search_merges_sources_keeps_same_name_listings_and_cancels_on_close() {
-    let f = fixture("[plugins.stocks.settings]\nwatchlist=[]");
+    let f = fixture(EMPTY);
     let (mut host, writes) = f.start_with_drafts();
     let s = host.router().open_preferences("stocks").unwrap().unwrap();
     let busy = search(&s, &page(&s), "NQ");
@@ -1141,7 +1141,7 @@ fn search_merges_sources_keeps_same_name_listings_and_cancels_on_close() {
         &host,
         r#"smartbox v_hint="hk~02318~\u4e2d\u56fd\u5e73\u5b89~ZGPA~GP^sz~000001~PAB~PAYH~GP-A";"#,
     );
-    send_sina(
+    send_bytes(
         &host,
         "suggest",
         b"var suggestvalue=\"payh,11,000001,sz000001,\xc6\xbd\xb0\xb2\xd2\xf8\xd0\xd0,payh\";",
@@ -1167,7 +1167,7 @@ fn search_merges_sources_keeps_same_name_listings_and_cancels_on_close() {
 
 #[test]
 fn english_search_reuses_results_but_verifies_the_quote_and_preserves_class_shares() {
-    let f = fixture("[plugins.stocks.settings]\nwatchlist=[]");
+    let f = fixture(EMPTY);
     let (mut host, writes) = f.start_with_drafts();
     let s = host.router().open_preferences("stocks").unwrap().unwrap();
     search(&s, &page(&s), "Berkshire");
@@ -1190,7 +1190,7 @@ fn english_search_reuses_results_but_verifies_the_quote_and_preserves_class_shar
     let action = candidate(&p, "BRK.B.US", "Berkshire", "美股");
     assert!(s.action(action.on_click.clone(), None));
     step(&host, "expect_sina gb_brk$b");
-    step(&host, "fail_sina");
+    step(&host, "timeout sina");
     step(&host, "expect r_usBRK.B");
     assert!(writes.try_recv().is_err());
     step(&host, "quotes us 10.23 2026-12-16 16:04:26");
@@ -1216,7 +1216,7 @@ fn english_search_reuses_results_but_verifies_the_quote_and_preserves_class_shar
 
 #[test]
 fn invalid_catalog_update_keeps_the_last_good_local_directory() {
-    let f = fixture("[plugins.stocks.settings]\nwatchlist=[]");
+    let f = fixture(EMPTY);
     // 上次成功下载的英股指数不在内置目录。损坏的更新只能更改尝试时间，不能替换正文。
     fs::write(
         f.dir.join("plugins/stocks/cache.lua"),
@@ -1256,7 +1256,7 @@ fn offline_search_recognizes_legacy_nq_as_an_existing_future() {
     let f = fixture("[plugins.stocks.settings]\nwatchlist=[{id='old',code='NQ'}]");
     let (mut host, writes) = f.start_with_drafts();
     step(&host, "expect_sina hf_NQ");
-    step(&host, "fail_sina");
+    step(&host, "timeout sina");
     let s = host.router().open_preferences("stocks").unwrap().unwrap();
     search(&s, &page(&s), "NQ");
     for source in ["catalog", "suggest", "smartbox", "east"] {
@@ -1297,7 +1297,7 @@ fn add_as51(host: &PluginHost, s: &PrefsSession, p: &PrefsPage) {
 
 #[test]
 fn failed_session_or_quote_can_be_retried_without_saving() {
-    let f = fixture("[plugins.stocks.settings]\nwatchlist=[]");
+    let f = fixture(EMPTY);
     let (mut host, writes) = f.start_with_drafts();
     let s = host.router().open_preferences("stocks").unwrap().unwrap();
     select_as51(&host, &s);
@@ -1330,7 +1330,7 @@ fn search_commits_once_and_restores_dynamic_index_hours_and_minutes() {
     let s = host.router().open_preferences("stocks").unwrap().unwrap();
     select_as51(&host, &s);
     // 报价回执前切换低调模式会重建设置表，不能误判为自选冲突。
-    activity::change(&mut host, "discreet=true".parse().unwrap());
+    activity::change(&mut host, toml::toml! { discreet = true });
     step(&host, "quotes 10.10 4.000");
     let _ = page(&s);
     step(&host, AS51_TIME);
@@ -1434,7 +1434,7 @@ fn search_commits_once_and_restores_dynamic_index_hours_and_minutes() {
 
 #[test]
 fn new_future_uses_online_sessions_across_friday_midnight_and_keeps_them_on_error() {
-    let f = fixture("[plugins.stocks.settings]\nwatchlist=[]");
+    let f = fixture(EMPTY);
     let (mut host, writes) = f.start_with_drafts();
     let s = host.router().open_preferences("stocks").unwrap().unwrap();
     search(&s, &page(&s), "CC");
@@ -1481,13 +1481,12 @@ fn new_future_uses_online_sessions_across_friday_midnight_and_keeps_them_on_erro
     step(&host, "timeout time");
     // 周六凌晨仍在周五交易节，不能因元数据刷新失败丢掉比较基线。
     let alert = quote("00:00:05", "2026-12-19", 5350);
-    send_sina(
+    send_bytes(
         &host,
         "sina_alert",
         alert.strip_prefix("sina ").unwrap().as_bytes(),
     );
-    assert!(matches!(next(&host), HostCommand::Upsert(s) if s.active));
-    assert!(matches!(next(&host), HostCommand::Alert(_)));
+    next_alert(&host);
     step(&host, "tick 1797618660");
     step(&host, "no_sina");
     step(&host, "no_time");
@@ -1519,15 +1518,13 @@ fn add_nq_and_japanese_indices_with_sina_quotes_and_minutes() {
     // 即使股票首选腾讯，也只应向新浪合批请求。全球指数无成交量，东证的第 5、6 列为空。
     step(&host, "no_qt");
     step(&host, "expect_sina hf_NQ,znb_NKY,znb_TOPIX");
-    send_sina(
+    let first = sina_quote(
         &host,
-        "sina",
         b"var hq_str_hf_NQ=\"27996.350,,27998.500,27999.000,28342.250,27972.500,10:00:00,28118.250,28126.000,0,1,2,2026-12-17,NQ,0\";\n\
           var hq_str_znb_NKY=\"\xc8\xd5\xbe\xad225,61438.5400,956.19,1.58,2:12 AM,1759126320,2026-12-17,10:00:00,61055.4600,60482.3516,61632.0600,60858.9400,0\";\n\
           var hq_str_znb_TOPIX=\"\xc8\xd5\xb1\xbe\xb6\xab\xd6\xa4\xd6\xb8\xca\xfd,3909.6900,65.31,1.70,,,2026-12-17,10:00:00,3878.4000,3844.3800,3914.2200,3878.1500,0\";",
     );
-    assert!(matches!(next(&host), HostCommand::Upsert(s) if s.active));
-    assert!(matches!(next(&host), HostCommand::Upsert(r) if r.id.id.as_ref() == "receipt"));
+    assert!(first.active);
     present(&host, Some(Presentation::Expanded));
     let ov = view_after(&host, "no_min");
     assert!(has(&ov, "日经225") && has(&ov, "东证指数") && has(&ov, "3 盘中"));
@@ -1554,10 +1551,10 @@ fn add_nq_and_japanese_indices_with_sina_quotes_and_minutes() {
     // 北京时间 10:31 东京午休，11:30 恢复；新浪失败也不应按美股向腾讯重试。
     step(&host, "tick 1797474660");
     step(&host, "expect_sina hf_NQ");
-    assert!(has(&view_after(&host, "fail_sina"), "午休"));
+    assert!(has(&view_after(&host, "timeout sina"), "午休"));
     step(&host, "tick 1797478200");
     step(&host, "expect_sina hf_NQ,znb_NKY,znb_TOPIX");
-    step(&host, "fail_sina");
+    step(&host, "timeout sina");
     step(&host, "no_qt");
     assert_eq!(host.unload("stocks"), UnloadResult::Exited);
 }
@@ -1592,18 +1589,13 @@ watchlist = [
 
     // 第一路回执尚未完成整轮，等第二路新浪回执到达后一次性发布。
     assert!(step(&host, "quotes 10.10 4.000").is_none());
-    send_sina(&host, "sina", &sina1);
-    let HostCommand::Upsert(first) = next(&host) else {
-        panic!("缺少首轮合并行情")
-    };
-    assert!(first.active);
-    assert!(matches!(next(&host), HostCommand::Upsert(r) if r.id.id.as_ref() == "receipt"));
+    assert!(sina_quote(&host, &sina1).active);
 
     present(&host, Some(Presentation::Expanded));
     let ov = view_after(&host, "no_min");
     assert!(has(&ov, "自选总览") && has(&ov, "涨 5") && has(&ov, "IF2701"));
     click(&host, &ov, "查看平安银行");
-    let _ = view_after(&host, "expect sz000001");
+    step(&host, "expect sz000001").unwrap();
     // 股票分时含填充面 + 价格单线（2 个 Path），期货另叠画均价线（3 个 Path）。
     let v = view_after(
         &host,
@@ -1634,7 +1626,7 @@ watchlist = [
     // 详情页直接点下一只自选切到 10年国债主连：验证三位小数、±0.5% 快捷档位与 15:15 收盘轴。
     click(&host, &v, "下一只自选");
     let v = view_after(&host, "expect T0");
-    let _ = button(&v, "今日盯住涨跌幅 0.5%");
+    button(&v, "今日盯住涨跌幅 0.5%");
     assert!(has(&v, "110.615") && has(&v, "3/5"));
     let v = view_after(
         &host,
@@ -1648,7 +1640,7 @@ watchlist = [
     let v = view_after(&host, "delay 15");
     click(&host, &v, "下一只自选");
     let v = view_after(&host, "expect CL");
-    let _ = button(&v, "今日盯住涨跌幅 2%");
+    button(&v, "今日盯住涨跌幅 2%");
     assert!(has(&v, "WTI原油") && has(&v, "CL.F") && has(&v, "USD") && has(&v, "4/5"));
     let v = view_after(
         &host,
@@ -1657,26 +1649,16 @@ watchlist = [
     assert_eq!(chart_paths(&v), 3);
     assert!(has(&v, "07:00") && has(&v, "北京时间") && has(&v, "06:00"));
 
-    // 下一轮 10:00:15：腾讯股票（平安银行涨至 10.20）与新浪期货（沪金涨至 800、国债涨幅达 0.5%）同轮跨源合并提醒！
+    // 两路同轮越过阈值，只发一条合并提醒。
     step(&host, "tick");
-    assert!(host.send(
-        "stocks",
-        PluginEvent::Custom {
-            name: "step".into(),
-            payload: Some(b"alert 10.25 4.000".to_vec()),
-        }
-    ));
+    send_bytes(&host, "alert", b"10.25 4.000");
     let mut sina2 = Vec::new();
     sina2.extend_from_slice(b"var hq_str_nf_AU0=\"\xbb\xc6\xbd\xf0\xc1\xac\xd0\xf8,100015,798.520,805.000,792.820,797.500,800.100,800.200,800.200,0.000,790.600,1,1,168580,268000,\xbb\xa6,\xbb\xc6\xbd\xf0,2026-12-17,1\";\n");
     sina2.extend_from_slice(b"var hq_str_nf_T0=\"110.700,111.100,110.580,111.060,12000,0,38970,111.060,0,113,108,0,0,110.500,110.795,39968,111.055,1,0,0,0,0,0,0,0,0,111.060,1,0,0,0,0,0,0,0,0,2026-12-17,10:00:15,300,1,,,,,,,,,110.800,10\xc4\xea\xc6\xda\xb9\xfa\xd5\xae\xc6\xda\xbb\xf5\xc1\xac\xd0\xf8\";\n");
     sina2.extend_from_slice(b"var hq_str_hf_CL=\"80.55,,80.54,80.56,81.10,79.80,10:00:15,80.00,80.20,0,1,1,2026-12-17,\xc5\xa6\xd4\xbc\xd4\xad\xd3\xcd,0\";\n");
     sina2.extend_from_slice(b"var hq_str_nf_IF2701=\"3980.0,3995.2,3941.0,3966.0,3300,0,6301,3966.0,0,4357,3565,0,0,3950.0,3960.0,6000,3965.8,1,0,0,0,0,0,0,0,0,3966.2,1,0,0,0,0,0,0,0,0,2026-12-17,10:00:15,300,1,,,,,,,,,3968.2,\xbb\xa6\xc9\xee300\xd6\xb8\xca\xfd\xc6\xda\xbb\xf5\";\n");
-    send_sina(&host, "sina_alert", &sina2);
-    assert!(matches!(next(&host), HostCommand::Upsert(s) if s.active));
-    let HostCommand::Alert(a) = next(&host) else {
-        panic!("缺少跨源合并提醒")
-    };
-    assert!(has(&banner(&a), "3 只自选触发提醒"));
+    send_bytes(&host, "sina_alert", &sina2);
+    assert!(has(&banner(&next_alert(&host)), "3 只自选触发提醒"));
     assert_eq!(host.unload("stocks"), UnloadResult::Exited);
 }
 
@@ -1694,21 +1676,14 @@ watchlist = [{id="gold", code="AU0"}, {id="bond", code="T0"}, {id="bank", code="
     let mut init_sina = Vec::new();
     init_sina.extend_from_slice(b"var hq_str_nf_AU0=\"\xbb\xc6\xbd\xf0\xc1\xac\xd0\xf8,100000,798.000,802.000,796.000,0.000,800.000,800.100,800.000,0.000,795.000,1,1,170000,50000,\xbb\xa6,\xbb\xc6\xbd\xf0,2026-12-17,1\";\n");
     init_sina.extend_from_slice(b"var hq_str_nf_T0=\"110.700,110.800,110.580,110.600,11254,0,38970,110.600,0,113,108,0,0,110.500,110.795,39968,110.610,1,0,0,0,0,0,0,0,0,110.600,1,0,0,0,0,0,0,0,0,2026-12-17,10:00:00,300,1,,,,,,,,,110.646,10\xc4\xea\xc6\xda\xb9\xfa\xd5\xae\xc6\xda\xbb\xf5\xc1\xac\xd0\xf8\";");
-    send_sina(&host, "sina", &init_sina);
-    let _ = next(&host);
-    let _ = next(&host);
+    assert!(sina_quote(&host, &init_sina).active);
     step(&host, "tick 1797474000");
     step(&host, "expect sz000001");
     step(&host, "expect_sina nf_T0");
     assert!(step(&host, "quotes 10.10 4.000 20261217102000").is_none());
     let mut t0_body = Vec::new();
     t0_body.extend_from_slice(b"var hq_str_nf_T0=\"110.700,110.800,110.580,110.620,11254,0,38970,110.620,0,113,108,0,0,110.500,110.795,39968,110.610,1,0,0,0,0,0,0,0,0,110.620,1,0,0,0,0,0,0,0,0,2026-12-17,10:20:00,300,1,,,,,,,,,110.646,10\xc4\xea\xc6\xda\xb9\xfa\xd5\xae\xc6\xda\xbb\xf5\xc1\xac\xd0\xf8\";");
-    send_sina(&host, "sina", &t0_body);
-    let HostCommand::Upsert(s) = next(&host) else {
-        panic!()
-    };
-    assert!(has(&expanded(&s), "早休"));
-    let _ = next(&host);
+    assert!(has(&expanded(&sina_quote(&host, &t0_body)), "早休"));
 
     // 周五 2026-12-18 23:50:00 北京时间（UTC 1797609000）：仅 AU0 夜盘开市，不请求腾讯。
     step(&host, "tick 1797609000");
@@ -1716,35 +1691,28 @@ watchlist = [{id="gold", code="AU0"}, {id="bond", code="T0"}, {id="bank", code="
     step(&host, "expect_sina nf_AU0");
     let mut night1 = Vec::new();
     night1.extend_from_slice(b"var hq_str_nf_AU0=\"\xbb\xc6\xbd\xf0\xc1\xac\xd0\xf8,235000,798.000,802.000,796.000,0.000,800.000,800.100,800.000,0.000,800.000,1,1,170000,50000,\xbb\xa6,\xbb\xc6\xbd\xf0,2026-12-18,1\";");
-    send_sina(&host, "sina", &night1);
-    let HostCommand::Upsert(s) = next(&host) else {
-        panic!()
-    };
+    let s = sina_quote(&host, &night1);
     let v = expanded(&s);
     assert!(s.active && has(&v, "夜盘") && has(&v, "23:50"));
-    let _ = next(&host);
 
     // 开启 ±2% 快捷提醒，在 23:50:15 涨至 816（+2.00%）触发提醒。
     click(&host, &v, "查看沪金主连");
     let v = view_after(&host, "no_min");
     click(&host, &v, "今日盯住涨跌幅 2%");
-    let _ = next(&host);
+    assert!(matches!(next(&host), HostCommand::Upsert(_)));
     step(&host, "tick 1797609015");
     let mut night2 = Vec::new();
     night2.extend_from_slice(b"var hq_str_nf_AU0=\"\xbb\xc6\xbd\xf0\xc1\xac\xd0\xf8,235015,798.000,816.500,796.000,0.000,816.000,816.100,816.000,0.000,800.000,1,1,170000,52000,\xbb\xa6,\xbb\xc6\xbd\xf0,2026-12-18,1\";");
-    send_sina(&host, "sina_alert", &night2);
-    assert!(matches!(next(&host), HostCommand::Upsert(s) if s.active));
-    let HostCommand::Alert(a) = next(&host) else {
-        panic!("缺少夜盘提醒")
-    };
-    assert!(has(&banner(&a), "沪金主连") && has(&banner(&a), "涨幅达 2%"));
+    send_bytes(&host, "sina_alert", &night2);
+    let notice = banner(&next_alert(&host));
+    assert!(has(&notice, "沪金主连") && has(&notice, "涨幅达 2%"));
 
     // 跨过北京零点到周六 00:15:00（UTC 1797610500），模拟新浪夜盘日期仍停在周五 2026-12-18、时间变为 001500。
     // 须识别为新鲜夜盘报价（00:15），且同一交易节内涨回并再次超过 +2% 不会重复弹窗。
     present(&host, Some(Presentation::Expanded));
     let ov = view_after(&host, "no_min");
     click(&host, &ov, "查看沪金主连");
-    let _ = view_after(&host, "expect AU0");
+    step(&host, "expect AU0").unwrap();
     // 周五夜盘分时首项交易日为下周一 2026-12-21。
     let v = view_after(
         &host,
@@ -1755,17 +1723,9 @@ watchlist = [{id="gold", code="AU0"}, {id="bond", code="T0"}, {id="bank", code="
     step(&host, "tick 1797610500");
     let mut night3 = Vec::new();
     night3.extend_from_slice(b"var hq_str_nf_AU0=\"\xbb\xc6\xbd\xf0\xc1\xac\xd0\xf8,001500,798.000,820.000,796.000,0.000,818.000,818.100,818.000,0.000,800.000,1,1,170000,60000,\xbb\xa6,\xbb\xc6\xbd\xf0,2026-12-18,1\";");
-    send_sina(&host, "sina", &night3);
-    let HostCommand::Upsert(s) = next(&host) else {
-        panic!()
-    };
-    assert!(
-        s.active
-            && has(&expanded(&s), "夜盘")
-            && has(&expanded(&s), "00:15")
-            && has(&expanded(&s), "提醒")
-    );
-    assert!(matches!(next(&host), HostCommand::Upsert(r) if r.id.id.as_ref() == "receipt"));
+    let s = sina_quote(&host, &night3);
+    let v = expanded(&s);
+    assert!(s.active && has(&v, "夜盘") && has(&v, "00:15") && has(&v, "提醒"));
     // 超过 60 秒后详情态自动刷新分时；收起面板即取消该分时请求。
     step(&host, "expect AU0");
     present(&host, None);
@@ -1776,7 +1736,7 @@ watchlist = [{id="gold", code="AU0"}, {id="bond", code="T0"}, {id="bank", code="
 
     // 周一 18:05（UTC 1797847500）：切入下一交易节，临时 ±2% 盯盘自动清空并显示待夜盘。
     let v = view_after(&host, "tick 1797847500");
-    let _ = button(&v, "今日盯住涨跌幅 2%");
+    button(&v, "今日盯住涨跌幅 2%");
     assert!(has(&v, "盯盘") && has(&v, "待夜盘"));
     assert_eq!(host.unload("stocks"), UnloadResult::Exited);
 }
@@ -1802,9 +1762,7 @@ watchlist = [{id="bank", code="000001"}, {id="gold", code="AU0"}, {id="bond", co
     let mut sina = Vec::new();
     sina.extend_from_slice(b"var hq_str_nf_AU0=\"\xbb\xc6\xbd\xf0\xc1\xac\xd0\xf8,100000,792.200,800.400,789.800,797.500,798.500,798.540,798.520,0.000,790.600,18,11,168580,267185,\xbb\xa6,\xbb\xc6\xbd\xf0,2026-12-17,1,0,0,0,0,0,0,0,0,795.400,798.480,22,798.460,20,798.440,14,798.420,12,798.560,13,798.580,10,798.600,12,798.620,8\";\n");
     sina.extend_from_slice(b"var hq_str_nf_T0=\"110.700,110.800,110.580,110.615,11254,0,38970,110.615,0,113.000,108.000,0,0,110.500,110.795,39968,110.610,1,0,0,0,0,0,0,0,0,110.615,1,0,0,0,0,0,0,0,0,2026-12-17,10:00:00,300,1,,,,,,,,,110.646,10\xc4\xea\xc6\xda\xb9\xfa\xd5\xae\xc6\xda\xbb\xf5\xc1\xac\xd0\xf8\";\n");
-    send_sina(&host, "sina", &sina);
-    let _ = next(&host);
-    let _ = next(&host);
+    assert!(sina_quote(&host, &sina).active);
 
     present(&host, Some(Presentation::Expanded));
     let ov = view_after(&host, "no_min");
@@ -1825,7 +1783,7 @@ watchlist = [{id="bank", code="000001"}, {id="gold", code="AU0"}, {id="bond", co
         }
     }
     click(&host, &ov, "查看平安银行");
-    let _ = view_after(&host, "expect sz000001");
+    step(&host, "expect sz000001").unwrap();
     let stock_v = view_after(
         &host,
         r#"minutes {"code":0,"data":{"sz000001":{"data":{"date":"20261217","data":["0930 10.02 10","0945 10.06 12","1000 10.10 15"]}}}}"#,
@@ -1878,7 +1836,7 @@ watchlist = [{id="bank", code="000001"}, {id="gold", code="AU0"}, {id="bond", co
     click(&host, &stock_v, "返回自选总览");
     let ov = view_after(&host, "no_min");
     click(&host, &ov, "查看沪金主连");
-    let _ = view_after(&host, "expect AU0");
+    step(&host, "expect AU0").unwrap();
     let gold_v = view_after(
         &host,
         r#"minutes [["21:00","792.000","791.800","100","1000","797.500","2026-12-17"],["02:30","793.000","792.400","80","1000"],["09:00","796.100","794.000","90","1000"],["10:00","798.520","795.400","120","1000"]]"#,
@@ -1898,10 +1856,7 @@ watchlist = [{id="bank", code="000001"}, {id="gold", code="AU0"}, {id="bond", co
 
     // 验证画布 on_hover(x, y) 十字准星查价：移入首点显示 21:00 / 792.00 / 均 791.80；同一分钟内微移不重复推送；移出恢复实时价 798.52。
     hover_chart(&host, &gold_v, Some((0.02, 0.4)));
-    let HostCommand::Upsert(h1) = next(&host) else {
-        panic!("缺少悬停更新")
-    };
-    let hv1 = expanded(&h1);
+    let hv1 = view_after(&host, "no_min");
     assert!(
         has(&hv1, "分时 21:00")
             && has(&hv1, "792.00")
@@ -1910,12 +1865,12 @@ watchlist = [{id="bank", code="000001"}, {id="gold", code="AU0"}, {id="bond", co
             && has(&hv1, "均 791.80")
     );
     hover_chart(&host, &hv1, Some((0.025, 0.7)));
-    assert!(host.try_recv().is_none(), "同分时点微移不应重复触发重绘");
+    assert!(
+        step(&host, "no_min").is_none(),
+        "同分时点微移不应重复触发重绘"
+    );
     hover_chart(&host, &hv1, Some((0.62, 0.5)));
-    let HostCommand::Upsert(h2) = next(&host) else {
-        panic!("缺少第二处悬停更新")
-    };
-    let hv2 = expanded(&h2);
+    let hv2 = view_after(&host, "no_min");
     assert!(
         has(&hv2, "分时 09:00")
             && has(&hv2, "796.10")
@@ -1923,10 +1878,7 @@ watchlist = [{id="bank", code="000001"}, {id="gold", code="AU0"}, {id="bond", co
             && has(&hv2, "均 794.00")
     );
     hover_chart(&host, &hv2, None);
-    let HostCommand::Upsert(h_exit) = next(&host) else {
-        panic!("缺少移出恢复更新")
-    };
-    let hv_exit = expanded(&h_exit);
+    let hv_exit = view_after(&host, "no_min");
     assert!(
         !has(&hv_exit, "分时 09:00")
             && has(&hv_exit, "798.52")
@@ -1977,7 +1929,7 @@ watchlist = [
     sina1.extend_from_slice(b"var hq_str_gb_inx=\"\xb1\xea\xc6\xd5500\xd6\xb8\xca\xfd,7310.6299,1.58,2026-12-17 05:05:00,114.0300,7199.2598,7312.3301,7181.0601,7844.5200,6316.9102,1420282443,3400786586,0,0.00,--,0,0,0,0,0,0,0,0,0,,Dec 16 04:05PM EST,7196.6001,0,1,2026\";\n");
     sina1.extend_from_slice(b"var hq_str_bj430047=\"\xc5\xb5\xcb\xbc\xc0\xbc\xb5\xc2,0.000,0.000,0.000,0.000,0.000,0.000,0.000,0,0.000,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,2026-12-17,09:00:00,00\";\n");
     sina1.extend_from_slice(b"var hq_str_nf_AU0=\"\xbb\xc6\xbd\xf0\xc1\xac\xd0\xf8,100000,792.200,800.400,789.800,797.500,798.500,798.540,798.520,0.000,790.600,18,11,168580,267185,\xbb\xa6,\xbb\xc6\xbd\xf0,2026-12-17,1\";\n");
-    send_sina(&host, "sina", &sina1);
+    send_bytes(&host, "sina", &sina1);
     assert!(matches!(next(&host), HostCommand::Upsert(r) if r.id.id.as_ref() == "receipt"));
     step(&host, "expect bj430047");
     let v = view_after(&host, "quote_bj 8.17");
@@ -1996,12 +1948,7 @@ watchlist = [
     sina2.extend_from_slice(b"var hq_str_rt_hk00700=\"TENCENT,\xcc\xda\xd1\xb6\xbf\xd8\xb9\xc9,343.400,342.000,347.600,339.000,341.500,-0.500,-0.146,341.400,341.600,6627108527.740,19393266,12.410,0.000,631.641,333.000,2026/12/17,10:00:02\";\n");
     sina2.extend_from_slice(b"var hq_str_bj430047=\"\xc5\xb5\xcb\xbc\xc0\xbc\xb5\xc2,8.170,8.170,8.180,8.200,8.150,8.170,8.180,10000,81800.000,100,8.170,0,0,0,0,0,0,0,0,100,8.180,0,0,0,0,0,0,0,0,2026-12-17,10:00:02,00\";\n");
     sina2.extend_from_slice(b"var hq_str_nf_AU0=\"\xbb\xc6\xbd\xf0\xc1\xac\xd0\xf8,100002,792.200,800.400,789.800,797.500,798.500,798.540,798.520,0.000,790.600,18,11,168580,267185,\xbb\xa6,\xbb\xc6\xbd\xf0,2026-12-17,1\";\n");
-    send_sina(&host, "sina", &sina2);
-    let HostCommand::Upsert(s) = next(&host) else {
-        panic!()
-    };
-    let _ = next(&host);
-    let v = expanded(&s);
+    let v = expanded(&sina_quote(&host, &sina2));
     assert!(has(&v, "10.200") && has(&v, "+2.00%"));
 
     // 从总览进入详情优先拉取新浪 A 股分时；若新浪分时超时，自动回退腾讯分时并保持三位小数不回退。
@@ -2010,7 +1957,7 @@ watchlist = [
     click(&host, &ov, "查看平安银行");
     let bank_detail = view_after(&host, "expect sz000001");
     assert!(has(&bank_detail, "10.200") && has(&bank_detail, "+0.200"));
-    assert!(step(&host, "fail_minutes").is_none());
+    assert!(step(&host, "timeout minutes").is_none());
     step(&host, "expect sz000001");
     let v = view_after(
         &host,
@@ -2020,7 +1967,7 @@ watchlist = [
 
     // 详情内直接点下一只自选切到腾讯控股验证新浪港股分时及 HKD 深度。
     click(&host, &v, "下一只自选");
-    let _ = view_after(&host, "expect 00700");
+    step(&host, "expect 00700").unwrap();
     let hk_v = view_after(
         &host,
         r#"minutes {"result":{"status":{"code":0},"data":[{"m":"09:30:00","p":"343.4","avg_p":"343.4"},{"m":"10:00:00","p":"341.5","avg_p":"342.1"}]}}"#,
@@ -2030,7 +1977,7 @@ watchlist = [
 
     // 详情内继续点下一只自选切到伯克希尔B验证新浪美股北京时间快照已换算为美东 16:00 ET，且第 2 页含总市值与市盈率。
     click(&host, &hk_v, "下一只自选");
-    let _ = view_after(&host, "expect brk.b");
+    step(&host, "expect brk.b").unwrap();
     let us_v = view_after(
         &host,
         r#"minutes [{"d":"2026-12-16 09:30:00","c":"569.4900"},{"d":"2026-12-16 16:00:00","c":"577.4000"}]"#,
@@ -2045,32 +1992,32 @@ watchlist = [
 
     // 详情内继续点下一只自选切到标普500指数：验证 30 列快照、type=5 五分钟线及美股休市/盘前回退展示上一交易日分时；主备分时皆失败时不锁死 60 秒缓存。
     click(&host, &us_v, "下一只自选");
-    let _ = view_after(&host, "expect .inx");
-    assert!(step(&host, "fail_minutes").is_none());
+    step(&host, "expect .inx").unwrap();
+    assert!(step(&host, "timeout minutes").is_none());
     step(&host, "expect us.INX");
-    let spx_fail = view_after(&host, "fail_minutes");
+    let spx_fail = view_after(&host, "timeout minutes");
     assert!(has(&spx_fail, "暂无分时") && has(&spx_fail, "7310.63"));
     present(&host, None);
     present(&host, Some(Presentation::Expanded));
     let ov = view_after(&host, "no_min");
     click(&host, &ov, "查看标普500指数");
-    let _ = view_after(&host, "expect .inx");
+    step(&host, "expect .inx").unwrap();
     let spx_v = view_after(
         &host,
         r#"minutes [{"d":"2026-12-15 09:30:00","c":"7199.2600"},{"d":"2026-12-15 16:00:00","c":"7310.6299"}]"#,
     );
     assert_eq!(chart_paths(&spx_v), 2);
     click(&host, &spx_v, "返回自选总览");
-    let _ = next(&host);
+    assert!(matches!(next(&host), HostCommand::Upsert(_)));
 
     // 动态调整刷新间隔为 5 秒，且当新浪快照整体超时时，所有股票自动回退腾讯恢复报价。
     present(&host, None);
-    activity::change(&mut host, "interval=5".parse().unwrap());
+    activity::change(&mut host, toml::toml! { interval = 5 });
     step(
         &host,
         "expect_sina sz000001,rt_hk00700,gb_brk$b,gb_inx,bj430047,nf_AU0",
     );
-    assert!(step(&host, "fail_sina").is_none());
+    assert!(step(&host, "timeout sina").is_none());
     step(
         &host,
         "expect sz000001,r_hk00700,r_usBRK.B,r_us.INX,bj430047",
@@ -2083,8 +2030,7 @@ watchlist = [
 }
 
 #[test]
-fn qa_edge_cases_concurrent_fallback_hk_index_units_close_skew_and_minute_throttle() {
-    // 1. 腾讯源下股票 + 期货并发请求时，若腾讯返回 HTTP 200 空对象 "{}"，不得因 pending_sina 仍在途而漏掉回退。
+fn concurrent_fallback_preserves_minute_throttling_and_hk_closing_quotes() {
     let f = fixture(
         r#"[plugins.stocks.settings]
 provider = "tencent"
@@ -2098,27 +2044,26 @@ watchlist = [
     let mut host = f.start();
     step(&host, "expect sz000001,r_hkHSI");
     step(&host, "expect_sina hf_CL");
-    // 腾讯返回 HTTP 200 "{}"（无有效股票行），此时 hf_CL 的 pending_sina 尚未返回，仍须并发向新浪回退请求股票。
-    assert!(step(&host, "quotes_raw {}").is_none());
-    step(&host, "expect_sina_fb sz000001,rt_hkHSI");
-
-    // 平安银行一字涨停（卖盘为空 0.000，买一封单 50000 手 -> 委比 +100% / 卖 —）；恒指千港元成交额 ×1000 = 2135亿。
+    // 平安银行涨停无卖盘；新浪恒指成交额单位为千港元。
     let mut fb_body = Vec::new();
     fb_body.extend_from_slice(b"var hq_str_sz000001=\"\xc6\xbd\xb0\xb2\xd2\xf8\xd0\xd0,11.000,10.000,11.000,11.000,10.800,11.000,0.000,10000000,110000000.000,5000000,11.000,0,0,0,0,0,0,0,0,0,0.000,0,0,0,0,0,0,0,0,2026-12-17,10:00:00,00\";\n");
     fb_body.extend_from_slice(b"var hq_str_rt_hkHSI=\"HSI,\xba\xe3\xc9\xfa\xd6\xb8\xca\xfd,22043.610,21872.670,22194.420,21929.930,22006.641,133.970,0.610,0.000,0.000,213456564.276,12967509041,0.000,0.000,28056.100,21714.370,2026/12/17,10:00:00\";\n");
-    send_sina(&host, "sina_fb", &fb_body);
-    let _ = next(&host);
-    let mut hf_body = Vec::new();
-    hf_body.extend_from_slice(b"var hq_str_hf_CL=\"80.50,,80.49,80.51,81.10,79.80,10:00:00,80.00,80.20,0,1,1,2026-12-17,\xc5\xa6\xd4\xbc\xd4\xad\xd3\xcd,0\";\n");
-    send_sina(&host, "sina", &hf_body);
-    let _ = next(&host);
-    let _ = next(&host);
+    let hf_body = b"var hq_str_hf_CL=\"80.50,,80.49,80.51,81.10,79.80,10:00:00,80.00,80.20,0,1,1,2026-12-17,\xc5\xa6\xd4\xbc\xd4\xad\xd3\xcd,0\";\n";
+    let hf_body2 = b"var hq_str_hf_CL=\"80.60,,80.59,80.61,81.10,79.80,10:01:05,80.00,80.20,0,1,1,2026-12-17,\xc5\xa6\xd4\xbc\xd4\xad\xd3\xcd,0\";\n";
+    // 腾讯空报时，新浪期货仍在途。股票回退先完成，须等期货到齐才发布。
+    let fallback = |oil: &[u8]| {
+        assert!(step(&host, "quotes_raw {}").is_none());
+        step(&host, "expect_sina_fb sz000001,rt_hkHSI");
+        send_bytes(&host, "sina_fb", &fb_body);
+        assert!(matches!(next(&host), HostCommand::Upsert(r) if r.id.id.as_ref() == "receipt"));
+        assert!(sina_quote(&host, oil).active);
+    };
+    fallback(hf_body);
 
-    // 展开首屏点击进入详情验证涨停单边盘口（买 11.00 / 委比 +100% / 卖 —）。
     present(&host, Some(Presentation::Expanded));
     let ov = view_after(&host, "no_min");
     click(&host, &ov, "查看平安银行");
-    let _ = view_after(&host, "expect sz000001");
+    step(&host, "expect sz000001").unwrap();
     let limit_up_v = view_after(
         &host,
         r#"minutes {"code":0,"data":{"sz000001":{"data":{"date":"20261217","data":["0930 11.00 10","1000 11.00 20"]}}}}"#,
@@ -2129,36 +2074,21 @@ watchlist = [
             && has_on_page(&limit_up_v, 1, "卖 —")
     );
 
-    // 2. 返回总览切到 WTI 原油：{"minLine_1d":[]} 合法空分时应保持 60 秒节流（2 秒轮询不风暴重试）；
-    //    60 秒后拿到有效分时，再过 60 秒遇到临时网络超时时保留已有分时曲线不闪空，并在下一次轮询立即重试。
+    // 合法的空分时仍缓存 60 秒，不能随 2 秒轮询重复请求。
     click(&host, &limit_up_v, "返回自选总览");
     let ov = view_after(&host, "no_min");
     click(&host, &ov, "查看WTI原油");
-    let _ = view_after(&host, "expect CL");
+    step(&host, "expect CL").unwrap();
     let empty_hf = view_after(&host, r#"minutes {"minLine_1d":[]}"#);
     assert!(has(&empty_hf, "暂无分时"));
     step(&host, "tick 1797472802");
     step(&host, "expect sz000001,r_hkHSI");
     step(&host, "expect_sina hf_CL");
-    assert!(step(&host, "quotes_raw {}").is_none());
-    send_sina(&host, "sina_fb", &fb_body);
-    let _ = next(&host);
-    send_sina(&host, "sina", &hf_body);
-    let _ = next(&host);
-    let _ = next(&host);
-    // 仅过 2 秒，不得重复请求 CL 分时！
+    fallback(hf_body);
     step(&host, "no_min");
 
-    // 推进到 +65 秒（10:01:05，UTC 1797472865）：触发分时刷新并渲染 3 条曲线。
     step(&host, "tick 1797472865");
-    assert!(step(&host, "quotes_raw {}").is_none());
-    send_sina(&host, "sina_fb", &fb_body);
-    let _ = next(&host);
-    let mut hf_body2 = Vec::new();
-    hf_body2.extend_from_slice(b"var hq_str_hf_CL=\"80.60,,80.59,80.61,81.10,79.80,10:01:05,80.00,80.20,0,1,1,2026-12-17,\xc5\xa6\xd4\xbc\xd4\xad\xd3\xcd,0\";\n");
-    send_sina(&host, "sina", &hf_body2);
-    let _ = next(&host);
-    let _ = next(&host);
+    fallback(hf_body2);
     step(&host, "expect CL");
     let ok_hf = view_after(
         &host,
@@ -2166,59 +2096,39 @@ watchlist = [
     );
     assert_eq!(chart_paths(&ok_hf), 3);
 
-    // 再推进 +65 秒（10:02:10，UTC 1797472930）：分时接口临时超时，须保留当节 3 条曲线，并在下一轮 2 秒 tick 立即重试。
+    // 超时则保留当节曲线，下一轮立即重试。
     step(&host, "tick 1797472930");
-    assert!(step(&host, "quotes_raw {}").is_none());
-    send_sina(&host, "sina_fb", &fb_body);
-    let _ = next(&host);
-    send_sina(&host, "sina", &hf_body2);
-    let _ = next(&host);
-    let _ = next(&host);
+    fallback(hf_body2);
     step(&host, "expect CL");
-    let kept_hf = view_after(&host, "fail_minutes");
+    let kept_hf = view_after(&host, "timeout minutes");
     assert_eq!(chart_paths(&kept_hf), 3);
     step(&host, "tick 1797472932");
-    assert!(step(&host, "quotes_raw {}").is_none());
-    send_sina(&host, "sina_fb", &fb_body);
-    let _ = next(&host);
-    send_sina(&host, "sina", &hf_body2);
-    let _ = next(&host);
-    let _ = next(&host);
+    fallback(hf_body2);
     step(&host, "expect CL");
-    let _ = view_after(
+    let recovered = view_after(
         &host,
         r#"minutes {"minLine_1d":[["2026-12-17","80.00","cme","","07:00","80.20","0","0","80.20","2026-12-17 07:00:00"],["10:02","80.60","0","0","80.42","2026-12-17 10:02:00"]]}"#,
     );
+    assert_eq!(chart_paths(&recovered), 3);
 
-    // 3. 推进到港股收盘后（北京时间 18:35:00，UTC 1797503700）：验证腾讯恒指万港元成交额 ×10000 = 2135亿、
-    //    固定 2 位小数（不被 "22006.640" 污染为 3 位），以及切回新浪源时容许同交易日收盘时间戳倒退 >90 秒（18:31 -> 16:09）。
+    // 港股收盘后仅原油开市，手动刷新才拉取恒指收盘快照。
     present(&host, None);
     step(&host, "tick 1797503700");
-    // 18:35 仅外盘 CL.F 开市；手动切换 provider 或刷新以触发港股收盘快照。
-    send_sina(&host, "sina", &hf_body2);
-    let _ = next(&host);
-    let _ = next(&host);
+    sina_quote(&host, hf_body2);
     present(&host, Some(Presentation::Expanded));
     let cur_v = view_after(&host, "no_min");
     click(&host, &cur_v, "查看恒生指数");
-    let _ = view_after(&host, "expect hkHSI");
-    let hsi_v = view_after(
-        &host,
-        r#"minutes {"code":0,"data":{"hkHSI":{"data":{"date":"20261217","data":["0930 22043.61 0","1600 22006.64 0"]}}}}"#,
-    );
+    step(&host, "expect hkHSI").unwrap();
+    let minutes = r#"minutes {"code":0,"data":{"hkHSI":{"data":{"date":"20261217","data":["0930 22043.61 0","1600 22006.64 0"]}}}}"#;
+    let hsi_v = view_after(&host, minutes);
     click(&host, &hsi_v, "刷新行情");
     step(&host, "expect sz000001,r_hkHSI");
     step(&host, "expect_sina hf_CL");
     let qt_hsi = r#"{"r_hkHSI":["100","恒生指数","HSI","22006.640","21872.670","22043.610","21345656.4276","0","0","22006.640","0","0","0","0","0","0","0","0","0","22006.640","0","0","0","0","0","0","0","0","0","0.0","2026/12/17 18:31:43","133.970","0.61","22194.420","21929.930","22006.640","21345656.4276","21345656.428","0","0","","0","0","1.21","0","0","Hang Seng Index","0","28056.100","21714.370"]}"#;
-    let _ = step(&host, &format!("quotes_raw {qt_hsi}"));
-    send_sina(&host, "sina", &hf_body2);
-    let _ = next(&host);
-    let _ = next(&host);
+    step(&host, &format!("quotes_raw {qt_hsi}"));
+    sina_quote(&host, hf_body2);
     step(&host, "expect hkHSI");
-    let hsi_qt_v = view_after(
-        &host,
-        r#"minutes {"code":0,"data":{"hkHSI":{"data":{"date":"20261217","data":["0930 22043.61 0","1600 22006.64 0"]}}}}"#,
-    );
+    let hsi_qt_v = view_after(&host, minutes);
     assert!(
         has(&hsi_qt_v, "22006.64")
             && !has(&hsi_qt_v, "22006.640")
@@ -2226,23 +2136,22 @@ watchlist = [
             && !has_on_page(&hsi_qt_v, 1, "万股")
     );
 
-    // 切换为新浪行情：新浪恒指收盘时间为 16:09:42（比腾讯 18:31:43 早 8521 秒），且平安银行带昨收 >0 的停牌零现价回退腾讯，新浪鉴权失败亦能整批回退。
-    activity::change(&mut host, "provider='sina'".parse().unwrap());
+    // 休市后同一交易日允许跨源时间倒退；腾讯以万港元计，新浪以千港元计。
+    activity::change(&mut host, toml::toml! { provider = "sina" });
     step(&host, "expect_sina sz000001,rt_hkHSI,hf_CL");
     let mut sina_close = Vec::new();
     // 平安银行昨收 10.000 > 0，但现价 0.000（停牌无成交）-> 单独回退腾讯。
     sina_close.extend_from_slice(b"var hq_str_sz000001=\"\xc6\xbd\xb0\xb2\xd2\xf8\xd0\xd0,0.000,10.000,0.000,0.000,0.000,0.000,0.000,0,0.000,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,2026-12-17,15:00:00,00\";\n");
     sina_close.extend_from_slice(b"var hq_str_rt_hkHSI=\"HSI,\xba\xe3\xc9\xfa\xd6\xb8\xca\xfd,22043.610,21872.670,22194.420,21929.930,22006.641,133.970,0.610,0.000,0.000,213456564.276,12967509041,0.000,0.000,28056.100,21714.370,2026/12/17,16:09:42\";\n");
-    sina_close.extend_from_slice(&hf_body2);
-    send_sina(&host, "sina", &sina_close);
-    let _ = next(&host);
+    sina_close.extend_from_slice(hf_body2);
+    send_bytes(&host, "sina", &sina_close);
+    assert!(matches!(next(&host), HostCommand::Upsert(r) if r.id.id.as_ref() == "receipt"));
     step(&host, "expect sz000001");
     assert!(step(&host, "quotes 10.15 4.000 20261217150000").is_some());
     let hsi_sina_v = view_after(
         &host,
         r#"minutes {"result":{"status":{"code":0},"data":[{"m":"09:30:00","p":"22043.61","avg_p":"22043.61"},{"m":"16:00:00","p":"22006.64","avg_p":"22010.00"}]}}"#,
     );
-    // 休市同交易日跨源不判失败（无“上次报价”），恒指保持 2 位小数、2135亿成交额、129.7亿股成交量，且指数不显示“分时均价”。
     assert!(
         !has(&hsi_sina_v, "上次报价")
             && has(&hsi_sina_v, "收盘")
@@ -2254,12 +2163,11 @@ watchlist = [
             && !has_on_page(&hsi_sina_v, 1, "分时均价")
     );
 
-    // 4. 新浪返回 HTTP 200 sys_auth="FAILED" 时，所有股票整批回退腾讯。
+    // 新浪鉴权失败时，所有股票整批回退腾讯。
     click(&host, &hsi_sina_v, "刷新行情");
     present(&host, None);
-    let _ = step(&host, "expect_sina sz000001,rt_hkHSI,hf_CL");
-    send_sina(&host, "sina", b"var hq_str_sys_auth=\"FAILED\";\n");
-    let _ = next(&host);
+    step(&host, "expect_sina sz000001,rt_hkHSI,hf_CL");
+    step(&host, r#"sina var hq_str_sys_auth="FAILED";"#);
     step(&host, "expect sz000001,r_hkHSI");
     assert!(step(&host, "quotes 10.15 4.000 20261217150000").is_some());
     assert_eq!(host.unload("stocks"), UnloadResult::Exited);
@@ -2313,16 +2221,14 @@ watchlist = [
     // 2. 在详情悬停查价期间收起面板，重新展开时须清空悬停读数并回到首屏总览。
     let ov2 = expanded(&restored);
     click(&host, &ov2, "查看平安银行");
-    let _ = view_after(&host, "expect sz000001");
+    step(&host, "expect sz000001").unwrap();
     let bank_v = view_after(
         &host,
         r#"minutes {"code":0,"data":{"sz000001":{"data":{"date":"20261217","data":["0930 10.02 10","1000 10.10 15"]}}}}"#,
     );
     hover_chart(&host, &bank_v, Some((0.02, 0.5)));
-    let HostCommand::Upsert(hovered) = next(&host) else {
-        panic!("缺少悬停快照")
-    };
-    assert!(has(&expanded(&hovered), "分时 09:30") && has(&expanded(&hovered), "10.02"));
+    let hovered = view_after(&host, "no_min");
+    assert!(has(&hovered, "分时 09:30") && has(&hovered, "10.02"));
     present(&host, None);
     present(&host, Some(Presentation::Expanded));
     let re_ov = view_after(&host, "no_min");
@@ -2339,7 +2245,7 @@ watchlist = [
         a.revision,
         AlertEndReason::Activated(1)
     )));
-    let _ = next(&host);
+    assert!(matches!(next(&host), HostCommand::Upsert(_)));
     present(&host, Some(Presentation::Expanded));
     // 平安银行分时在 60 秒内已缓存，直达详情页应直接看到昨收与分时画布，而非首屏总览。
     let jumped = view_after(&host, "no_min");

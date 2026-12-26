@@ -50,12 +50,11 @@ def preview_regression(root, dll, sdk):
     with closing(sqlite3.connect(app / "app.db")) as index, \
             closing(fixture(account / "mail.db")) as db, \
             closing(sqlite3.connect(account / "content.db")) as parts, \
-            patch.dict(os.environ, {"LOCALAPPDATA": str(root)}), runtime(dll) as lua:
+            patch.dict(os.environ, {"LOCALAPPDATA": str(root)}), runtime(dll, PLUGIN, sdk) as lua:
         index.execute("CREATE TABLE Account(DataPath TEXT)")
         index.execute("INSERT INTO Account VALUES (?)", (str(account),))
         index.commit()
         parts.execute("CREATE TABLE MailContent(MailId INTEGER, ContentType INTEGER, OrigBody BLOB, CompressType INTEGER)")
-        lua(f"package.path = [=[{PLUGIN.as_posix()}/?.lua;{sdk.as_posix()}/?.lua;]=] .. package.path")
         lua((HERE / "harness.lua").read_text(encoding="utf-8"))
         lua(r"""
           local p=require "mm_preview"
@@ -132,7 +131,7 @@ def test(root, dll, sdk):
     assert (sdk / "island" / "presentation.lua").is_file()
     with closing(sqlite3.connect(app / "app.db")) as appdb, \
             closing(fixture(one / "mail.db")) as db, closing(fixture(two / "mail.db")) as other, \
-            patch.dict(os.environ, {"LOCALAPPDATA": str(root)}), runtime(dll) as lua:
+            patch.dict(os.environ, {"LOCALAPPDATA": str(root)}), runtime(dll, PLUGIN, sdk) as lua:
         appdb.executescript("PRAGMA journal_mode=WAL; CREATE TABLE Account(DataPath TEXT);")
         appdb.executemany("INSERT INTO Account VALUES (?)", [(str(one),), (str(one) + "\\",)])
         appdb.commit()
@@ -141,20 +140,15 @@ def test(root, dll, sdk):
         deliver(db, 1, deleted=1)
         deliver(db, 1, box="spam")
         deliver(db, 1, box="sent")
-        lua(f"package.path = [=[{PLUGIN.as_posix()}/?.lua;{sdk.as_posix()}/?.lua;]=] .. package.path")
         lua((HERE / "harness.lua").read_text(encoding="utf-8"))
         lua("""
           check(2,0)
           assert(inbox.latest.active and inbox.state.accounts == 1)
           assert(inbox.latest.compact.leading[1][2][1] == "2")
           assert(inbox.latest.compact.vertical[1][2][1] == "2")
-          for _, id in ipairs { "inbox","arrival","error","seen" } do
-            local view = preview { channel = id }.view
-            assert(view.compact and view.expanded)
-          end
           assert(preview { channel = "unknown" } == nil and opened == 0)
         """)
-        print("PASS  startup, Unicode paths, WAL, folder filtering, deduplication, previews")
+        print("PASS  startup, Unicode paths, WAL, folder filtering, deduplication, unknown channel")
         deliver(db, 2)
         lua("""
           signal(); check(4,1)
@@ -383,10 +377,10 @@ if __name__ == "__main__":
     packages = json.loads((source / "helpers/packages.json").read_text(encoding="utf-8"))
     expected = {"MailReply.exe", "MailSeen.exe", "NOTICE.txt", *(Path(p["assembly"]).name for p in packages)}
     assert {p.name for p in (PLUGIN / "helpers").iterdir()} == expected
-    with tempfile.TemporaryDirectory(dir=HERE) as root:
-        test(Path(root), Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve())
-    with tempfile.TemporaryDirectory(dir=HERE) as root:
-        preview_regression(Path(root), Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve())
+    dll, sdk = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
+    for case in (test, preview_regression):
+        with tempfile.TemporaryDirectory(dir=HERE) as root:
+            case(Path(root), dll, sdk)
     from .test_seen import test_seen
     with tempfile.TemporaryDirectory(dir=HERE) as root:
-        test_seen(Path(root),Path(sys.argv[1]).resolve(),Path(sys.argv[2]).resolve(),PLUGIN,HERE,fixture,deliver)
+        test_seen(Path(root), dll, sdk, PLUGIN, HERE, fixture, deliver)

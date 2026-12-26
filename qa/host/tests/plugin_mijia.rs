@@ -1,4 +1,4 @@
-//! 真宿主回放扫码、保存、选设备和回读。仅显式启用的二维码测试会联网。
+//! 真宿主和模拟云端回放扫码、保存、选设备和回读。
 #[path = "common/cdylib.rs"]
 mod cdylib;
 #[allow(dead_code)]
@@ -74,20 +74,18 @@ fn invalid_session_wakes_vm_and_worker_is_reclaimed() {
     assert_eq!(host.unload("worker-test"), UnloadResult::Exited);
 }
 
-fn plugin(mock: bool) -> support::Fixture {
+fn plugin() -> support::Fixture {
     let files = files();
     let mut entry = fs::read_to_string("../../plugins/mijia/init.lua").unwrap();
-    if mock {
-        let start = entry.find("]]").unwrap() + 2;
-        entry.insert_str(
-            start,
-            &format!(
-                "\n{}\n{}\n",
-                inbox::AVATAR,
-                include_str!("../../../plugins/mijia/tests/cloud.lua")
-            ),
-        );
-    }
+    let start = entry.find("]]").unwrap() + 2;
+    entry.insert_str(
+        start,
+        &format!(
+            "\n{}\n{}\n",
+            inbox::AVATAR,
+            include_str!("../../../plugins/mijia/tests/cloud.lua")
+        ),
+    );
     let dir = files.dir.join("plugins/mijia");
     fs::create_dir(&dir).unwrap();
     fs::rename(files.dir.join("plugins/island"), dir.join("island")).unwrap();
@@ -114,45 +112,8 @@ fn home(commands: &[HostCommand]) -> &island_core::activity::ActivitySnapshot {
 }
 
 #[test]
-#[ignore = "访问小米登录服务，并由上游创建或读取本机安装标识"]
-fn live_qr_and_cancel_poll() {
-    use island_script::PrefsUpdate;
-    use std::os::windows::io::AsRawHandle;
-    use windows::Win32::{
-        Foundation::{HANDLE, WAIT_OBJECT_0},
-        System::Threading::WaitForSingleObject,
-    };
-    let files = plugin(false);
-    let _guard = lock_host();
-    let (mut host, drafts) = files.start_with_drafts();
-    let s = host.router().open_preferences("mijia").unwrap().unwrap();
-    press(&s, &page(&s), "扫码登录");
-    loop {
-        // SAFETY: 等待期间 s 持有事件。只断言图片已解码，不输出二维码或会话内容。
-        let wake = unsafe { WaitForSingleObject(HANDLE(s.wake_handle().as_raw_handle()), 50000) };
-        assert_eq!(wake, WAIT_OBJECT_0);
-        let Some(PrefsUpdate::Page(p)) = s.try_take() else {
-            panic!("偏好页加载失败")
-        };
-        if let Some(PrefsNode::Image(_)) = forms::section(&p).first().map(PrefsNode::content) {
-            press(&s, &p, "取消登录");
-            assert!(forms::section(&page(&s)).is_empty());
-            break;
-        }
-        for row in rows(&p) {
-            if let PrefsNode::Callout { title, .. } = row.content() {
-                panic!("{title}");
-            }
-        }
-    }
-    assert!(drafts.try_recv().is_err());
-    drop(s);
-    assert_eq!(host.unload("mijia"), UnloadResult::Exited);
-}
-
-#[test]
 fn custom_size_card_grid_thumbnails_and_detail_controls() {
-    let files = plugin(true);
+    let files = plugin();
     let _guard = lock_host();
     let mut host = files.start();
     let settings = host.plugins()[0]
@@ -273,7 +234,7 @@ fn custom_size_card_grid_thumbnails_and_detail_controls() {
 
 #[test]
 fn eight_cards_share_one_cover_and_reflow_on_resize() {
-    let files = plugin(true);
+    let files = plugin();
     let _guard = lock_host();
     let mut host = files.start();
     let resize = |host: &mut island_script::PluginHost, width: i64, height: i64| {
@@ -339,7 +300,7 @@ fn eight_cards_share_one_cover_and_reflow_on_resize() {
 
 #[test]
 fn scan_pin_control_readback_and_logout() {
-    let files = plugin(true);
+    let files = plugin();
     let _guard = lock_host();
     let (mut host, drafts) = files.start_with_drafts();
     let first = host.recv_timeout(std::time::Duration::from_secs(5));
@@ -360,7 +321,9 @@ fn scan_pin_control_readback_and_logout() {
     press(&s, &qr, "取消登录");
     step(&host, "idle session-test");
     assert!(drafts.try_recv().is_err());
-    press(&s, &page(&s), "扫码登录");
+    let cancelled = page(&s);
+    assert!(forms::section(&cancelled).is_empty());
+    press(&s, &cancelled, "扫码登录");
     step(&host, "login qr");
     step(&host, "poll session-test");
     let login = drafts.try_recv().unwrap();

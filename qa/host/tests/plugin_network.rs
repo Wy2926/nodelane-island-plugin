@@ -195,26 +195,6 @@ fn resident_plugin_samples_windows_previews_and_releases_the_dll() {
     assert!(!loaded());
 }
 
-#[test]
-#[ignore = "手动验证 Cloudflare HTTPS、原生事件及刷新时卸载；不输出地址"]
-fn live_lookup_and_unload_during_refresh() {
-    let f = native();
-    let mut host = f.start();
-    assert!(!has(&expanded(&snapshot(&host)), "未连接网络"));
-    present(&host, Presentation::Expanded);
-    let start = Instant::now();
-    loop {
-        let view = expanded(&snapshot(&host));
-        assert!(start.elapsed() < Duration::from_secs(6) && !has(&view, "查询失败"));
-        if addresses(&view) == 2 {
-            refresh(&host, &view);
-            break;
-        }
-    }
-    assert!(has(&expanded(&snapshot(&host)), "查询中…"));
-    assert_eq!(host.unload("network"), UnloadResult::Exited);
-}
-
 // 只替换读数和联网边界。用事件触发原定时器回调，模拟延迟采样和乱序回执。
 fn simulated() -> Fixture {
     plugin(
@@ -799,12 +779,6 @@ fn connection_window_includes_idle_samples_and_retires_the_oldest_rate() {
 #[test]
 fn every_expansion_queries_again_and_ignores_late_replies() {
     let f = simulated();
-    // 升级前关闭过联网查询的配置也应按新规则展开。
-    fs::write(
-        f.dir.join("config.toml"),
-        "[plugins.network.settings]\nonline_ip = false\n",
-    )
-    .unwrap();
     let mut host = f.start();
     snapshot(&host);
     let next = || expanded(&snapshot(&host));

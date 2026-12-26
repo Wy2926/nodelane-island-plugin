@@ -25,9 +25,9 @@ use island_script::{PluginEvent, PluginHost, PluginRouter, UnloadResult, discove
 use std::{collections::HashMap, fs, sync::mpsc, time::Duration};
 use support::Fixture;
 
-fn setup(settings: &str, live: bool) -> Option<Fixture> {
+fn setup(settings: &str) -> Option<Fixture> {
     let f = Fixture::shadow();
-    if !live && !appdata::isolated(&f.dir).unwrap() {
+    if !appdata::isolated(&f.dir).unwrap() {
         return None;
     }
     let dir = f.dir.join("plugins/football");
@@ -57,12 +57,7 @@ fn setup(settings: &str, live: bool) -> Option<Fixture> {
     let path = dir.join("init.lua");
     let mut entry = fs::read_to_string(&path).unwrap();
     let start = entry.find("]]").unwrap() + 2;
-    let replay = if live {
-        // 手动联网检查不读取使用者的预约；常规回放在隔离进程中使用真实存储。
-        "package.loaded.store = { load = function() return {} end }"
-    } else {
-        include_str!("../../../plugins/football/tests/replay.lua")
-    };
+    let replay = include_str!("../../../plugins/football/tests/replay.lua");
     entry.insert_str(start, &format!("\ndo\n{replay}\nend\n"));
     fs::write(path, entry).unwrap();
     fs::write(
@@ -237,7 +232,7 @@ fn snapshot(cmds: &[HostCommand], channels: &[&str]) -> Box<ActivitySnapshot> {
 
 #[test]
 fn booking_spoiler_mask_and_dedup_survive_reload() {
-    let Some(f) = setup("", false) else { return };
+    let Some(f) = setup("") else { return };
     let mut host = f.start();
     let pre = snapshot(&step(&host, "feed pre"), &[]);
     assert!(!pre.active);
@@ -288,10 +283,9 @@ fn booking_spoiler_mask_and_dedup_survive_reload() {
 
 #[test]
 fn resident_match_moves_and_custom_lead_replaces_default() {
-    let Some(f) = setup(
-        "auto='all'\nlead=14\n[plugins.football.channels.scores]\nresident='always'",
-        false,
-    ) else {
+    let Some(f) =
+        setup("auto='all'\nlead=14\n[plugins.football.channels.scores]\nresident='always'")
+    else {
         return;
     };
     let mut host = f.start();
@@ -308,7 +302,7 @@ fn resident_match_moves_and_custom_lead_replaces_default() {
 
 #[test]
 fn time_picker_reschedules_the_previous_day_across_new_year() {
-    let Some(f) = setup("auto='all'\nevening=true", false) else {
+    let Some(f) = setup("auto='all'\nevening=true") else {
         return;
     };
     let spec = discover(&f.dir).unwrap().plugins.remove(0);
@@ -361,10 +355,7 @@ fn time_picker_reschedules_the_previous_day_across_new_year() {
 
 #[test]
 fn grouped_kickoff_changes_previews_and_settings() {
-    let Some(f) = setup(
-        "teams=['83','86','1068']\nauto='teams'\nalert_duration=17",
-        false,
-    ) else {
+    let Some(f) = setup("teams=['83','86','1068']\nauto='teams'\nalert_duration=17") else {
         return;
     };
     let mut host = f.start();
@@ -505,7 +496,7 @@ fn grouped_kickoff_changes_previews_and_settings() {
 
 #[test]
 fn pending_kickoff_and_manual_opt_out_override_team_rules() {
-    let Some(f) = setup("teams=['83','86','1068']\nauto='teams'\nhide=true", false) else {
+    let Some(f) = setup("teams=['83','86','1068']\nauto='teams'\nhide=true") else {
         return;
     };
     let mut host = f.start();
@@ -542,7 +533,7 @@ fn pending_kickoff_and_manual_opt_out_override_team_rules() {
 
 #[test]
 fn arsenal_follows_across_leagues_and_stats_respect_spoiler_mask() {
-    let Some(f) = setup("teams=['359','83']\nauto='teams'", false) else {
+    let Some(f) = setup("teams=['359','83']\nauto='teams'") else {
         return;
     };
     let mut host = f.start();
@@ -673,7 +664,7 @@ fn arsenal_follows_across_leagues_and_stats_respect_spoiler_mask() {
 
 #[test]
 fn league_switch_keeps_the_tab_under_the_pointer() {
-    let Some(f) = setup("", false) else { return };
+    let Some(f) = setup("") else { return };
     let mut host = f.start();
     let first = snapshot(&step(&host, "feed many"), &[]);
     let bounds = |s: &ActivitySnapshot| {
@@ -714,7 +705,7 @@ fn league_switch_keeps_the_tab_under_the_pointer() {
 
 #[test]
 fn visiting_another_league_preserves_default_and_single_bookings() {
-    let Some(f) = setup("auto='all'", false) else {
+    let Some(f) = setup("auto='all'") else {
         return;
     };
     let mut host = f.start();
@@ -738,31 +729,5 @@ fn visiting_another_league_preserves_default_and_single_bookings() {
     assert!(
         matches!(cmds.last(), Some(HostCommand::Alert(a)) if expanded(&a.views).contains("等 3 场"))
     );
-    assert_eq!(host.unload("football"), UnloadResult::Exited);
-}
-
-#[test]
-#[ignore = "手动检查 ESPN 当月和下月的真实 HTTP 响应"]
-fn espn_scoreboard() {
-    for code in ["eng.1", "esp.1", "ger.1", "ita.1", "fra.1"] {
-        check_league(code);
-    }
-}
-
-fn check_league(code: &str) {
-    let Some(f) = setup(&format!("league='{code}'"), true) else {
-        return;
-    };
-    let mut host = f.start();
-    assert!(matches!(support::next(&host), HostCommand::Upsert(_)));
-    let Some(HostCommand::Upsert(s)) = host.recv_timeout(Duration::from_secs(15)) else {
-        panic!("未收到 ESPN 赛程")
-    };
-    let screen = expanded(&s.views);
-    assert!(
-        !screen.contains("失败") && !screen.contains("同步中") && !screen.contains("重试"),
-        "{screen}"
-    );
-    println!("{code}: {}", compact(&s));
     assert_eq!(host.unload("football"), UnloadResult::Exited);
 }

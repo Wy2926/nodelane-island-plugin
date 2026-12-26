@@ -13,10 +13,10 @@ mod preview;
 #[path = "runtime/support.rs"]
 mod support;
 
-use inbox::{AVATAR, click, compact, expanded, step};
+use inbox::{AVATAR, click, compact, expanded, labels, step};
 use island_core::{
     activity::{ActivityId, AlertEndReason, AlertSnapshot, HostCommand},
-    layout::{Layout, Paint},
+    layout::Paint,
     stage::StageEvent,
 };
 use island_script::{PluginEvent, PluginHost, UnloadResult};
@@ -74,16 +74,6 @@ fn install(files: &Fixture, script: &str) {
     )
     .unwrap();
     fs::write(dir.join("feishu.lua"), script).unwrap();
-}
-
-fn labels(view: &Layout) -> Vec<&str> {
-    view.primitives
-        .iter()
-        .filter_map(|p| match &p.paint {
-            Paint::Text(t) => Some(t.text.content.as_ref()),
-            _ => None,
-        })
-        .collect()
 }
 
 fn popup(host: &PluginHost, text: &str) {

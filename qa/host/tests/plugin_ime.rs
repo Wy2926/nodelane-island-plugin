@@ -276,10 +276,8 @@ fn discovers_header_and_runs_with_real_shipped_ime_dll() {
         );
     }
 
-    let dll = cdylib::build(&["ime"], false).join("island_ime.dll");
-    let lib = f.dir.join("plugins/island");
-    fs::create_dir_all(&lib).unwrap();
-    fs::copy(dll, lib.join("ime.dll")).unwrap();
+    let modules = ["ime"];
+    f.install_modules(&cdylib::build(&modules, false), &modules);
 
     let mut host = f.start();
     assert!(matches!(next(&host), HostCommand::Upsert(s) if s.id == id("status")));

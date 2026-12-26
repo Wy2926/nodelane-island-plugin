@@ -1,13 +1,14 @@
 """Execute a Lua test using the same x64 lua51.dll as NodeLane Island."""
 import ctypes as C
 from contextlib import contextmanager
+import json
 import os
 from pathlib import Path
 import sys
 
 
 @contextmanager
-def runtime(dll_path):
+def runtime(dll_path, *roots):
     dll_path = Path(dll_path).resolve()
     with os.add_dll_directory(str(dll_path.parent)):
         lua = C.CDLL(str(dll_path))
@@ -30,6 +31,9 @@ def runtime(dll_path):
             if rc:
                 reason = bind("lua_tolstring", string, ptr, integer, ptr)(state, -1, None)
                 raise RuntimeError((reason or b"Lua error").decode("utf-8", "replace"))
+        # 保留查找顺序：管道测试从首个目录定位离线替身，后续目录只提供 Lua 模块。
+        prefix = "".join(f"{root.as_posix()}/?.lua;" for root in roots)
+        evaluate(f"package.path = {json.dumps(prefix, ensure_ascii=False)} .. package.path")
         yield evaluate
     finally:
         bind("lua_close", None, ptr)(state)

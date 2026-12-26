@@ -7,19 +7,13 @@ mod support;
 
 use island_core::activity::HostCommand;
 use island_script::UnloadResult;
-use std::fs;
 use support::{Fixture, next};
 
 #[test]
 fn dll_validates_targets_and_releases_the_worker_on_close_and_unload() {
     let fixture = Fixture::new();
-    let module = fixture.dir.join("plugins/island");
-    fs::create_dir(&module).unwrap();
-    fs::copy(
-        cdylib::build(&["nodeseek"], false).join("island_nodeseek.dll"),
-        module.join("nodeseek.dll"),
-    )
-    .unwrap();
+    let modules = ["nodeseek"];
+    fixture.install_modules(&cdylib::build(&modules, false), &modules);
     fixture.plugin("nscheck",r#"
         local ns = require "island.nodeseek"
         local id = "00000000-0000-0000-0000-000000000001"

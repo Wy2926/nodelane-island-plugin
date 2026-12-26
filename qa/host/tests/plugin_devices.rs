@@ -32,34 +32,20 @@ use island_script::{PluginEvent, PluginHost, SettingsUpdate, UnloadResult, disco
 use std::{
     collections::HashMap,
     fs,
-    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
 use support::{Fixture, Gate};
 use windows::{Win32::System::LibraryLoader::GetModuleHandleW, core::HSTRING};
 
-fn workspace() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
 fn installation() -> Fixture {
     let files = Fixture::new();
     fs::copy(
-        workspace().join("plugins/devices/init.lua"),
+        "../../plugins/devices/init.lua",
         files.dir.join("plugins/devices.lua"),
     )
     .unwrap();
     files
-}
-
-fn install_devices_dll(files: &Fixture) -> PathBuf {
-    let target = cdylib::build(&["devices"], false);
-    let lib = files.dir.join("plugins/island");
-    fs::create_dir_all(&lib).unwrap();
-    let dll = lib.join("devices.dll");
-    fs::copy(target.join("island_devices.dll"), &dll).unwrap();
-    dll
 }
 
 #[test]
@@ -90,12 +76,14 @@ fn distributed_plugin_declares_device_channels_and_starts_silently() {
             }
         );
     }
-    let dll = HSTRING::from(
-        install_devices_dll(&files)
-            .canonicalize()
-            .unwrap()
-            .as_path(),
-    );
+    let modules = ["devices"];
+    files.install_modules(&cdylib::build(&modules, false), &modules);
+    let dll = files
+        .dir
+        .join("plugins/island/devices.dll")
+        .canonicalize()
+        .unwrap();
+    let dll = HSTRING::from(dll.as_path());
     let mut host = files.start();
 
     // A hidden Presentation leaves no entry in the router. The pump drops the last strong

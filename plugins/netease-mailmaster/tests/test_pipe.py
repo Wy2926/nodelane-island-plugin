@@ -6,8 +6,7 @@ plugin=Path(__file__).resolve().parents[1]
 tmp=Path(sys.argv[2]).resolve()
 assert tmp.parent==plugin/"target"
 assert (tmp/"helpers"/"MailSeen.exe").read_bytes()==(tmp/"SeenTests.exe").read_bytes()
-with runtime(sys.argv[1]) as run:
-    run(f"package.path=[=[{tmp.as_posix()}/?.lua;{plugin.as_posix()}/?.lua;]=]..package.path")
+with runtime(sys.argv[1],tmp,plugin) as run:
     run("""
       island={after=function(ms,callback) fire=callback;return {cancel=function()end} end}
       local sync=require "mm_sync"

@@ -12,7 +12,7 @@ def test_seen(root,dll,sdk,plugin,here,fixture,deliver):
     app.mkdir(parents=True)
     first,second=root/"账户 1",root/"账户 2"
     with closing(sqlite3.connect(app/"app.db")) as index, closing(fixture(first/"mail.db")) as a, \
-         closing(fixture(second/"mail.db")) as b, patch.dict(os.environ,{"LOCALAPPDATA":str(root)}), runtime(dll) as run:
+         closing(fixture(second/"mail.db")) as b, patch.dict(os.environ,{"LOCALAPPDATA":str(root)}), runtime(dll,plugin,sdk) as run:
         index.execute("CREATE TABLE Account(DataPath TEXT,Email TEXT)")
         index.executemany("INSERT INTO Account VALUES(?,?)",[(str(first),"user1@qq.com"),(str(second),"user2@qq.com")])
         index.commit()
@@ -21,14 +21,14 @@ def test_seen(root,dll,sdk,plugin,here,fixture,deliver):
             ALTER TABLE Mailbox ADD COLUMN UidValid INTEGER DEFAULT 9;
             ALTER TABLE MailMeta ADD COLUMN RemoteId TEXT DEFAULT '42';
             """)
-        run(f"package.path = [=[{plugin.as_posix()}/?.lua;{sdk.as_posix()}/?.lua;]=] .. package.path")
         run((here/"harness.lua").read_text(encoding="utf-8"))
         run("""
           check(0,0)
+          -- 宿主联测校验各渠道布局；这里检查预览和点击不会触发客户端或同步。
+          for _,id in ipairs{"inbox","error","seen"} do preview{channel=id} end
           local v=preview{channel="arrival"}.view
           v.expanded.bottom[1][2][1][2][2]()
           assert(not submitted and not setup_count and opened==0)
-          assert(preview{channel="seen"}.view.expanded)
           config=mount_settings{secrets=island.secrets}
           session={set=function(self,patch) self.patch=patch end}
           function field(i) return config.view({}).tabs[1].children[1].children[i] end
@@ -147,8 +147,7 @@ def test_seen(root,dll,sdk,plugin,here,fixture,deliver):
 
     # Exercise the real child process and restricted stdin pipe. The unsupported address forces an
     # exit during packet validation, before any connection or authentication can be attempted.
-    with runtime(dll) as run:
-        run(f"package.path = [=[{plugin.as_posix()}/?.lua;{sdk.as_posix()}/?.lua;]=] .. package.path")
+    with runtime(dll,plugin,sdk) as run:
         run("""
           island={after=function(ms,cb) fire=cb;return {cancel=function() end} end}
           local sync=require"mm_sync"

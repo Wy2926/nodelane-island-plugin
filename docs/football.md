@@ -68,7 +68,7 @@
 - **取数。** 通过[异步 HTTP](modules/http.md)读取 ESPN 的 [英超比分板 JSON](https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/scoreboard)。路径中的联赛代码为英超 `eng.1`、西甲 `esp.1`、德甲 `ger.1`、意甲 `ita.1`、法甲 `fra.1`。只同步默认、正在查看、关注和已预约的联赛。首次取 UTC 本月和下月，月初七天补上月。常规每 30 分钟同步，提醒前复核，临近开球和赛中约每 30 秒按联赛和比赛日合并刷新。各联赛独立退避重试。公开网页数据可能延迟或变更格式，刷新周期不代表比分延迟上限。
 - **状态。** 只对 `timeValid=true` 且已排定的场次设置开球提醒。标「暂定」的日期沿用源日历，不把占位值转成本地开球时间。主客队按 `homeAway` 识别。赛程、比分只在内存中；单场选择、变更和提醒去重记录保存在 `%LOCALAPPDATA%\Island\state\football.tsv`，写入时清理比赛日期超过 90 天的记录。
 - **扩展。** `plugins/football/league.lua` 配置赛事代码和队名；`assets/crests/<球队 ID>.png` 存放随包队徽，缺图时回退到足球图标；`init.lua` 声明默认联赛选项；`espn.lua` 解析赛程、进球和统计。`model.lua` 用「赛事代码 + 比赛 ID」识别比赛。`view.lua` 渲染胶囊、展开卡与横幅。
-- **联测。** 在 `qa/host` 运行 `cargo test --locked --test plugin_football` 回放赛程、提醒、交互、断网和重启。手动核对真实来源用 `cargo test --locked --test plugin_football espn_scoreboard -- --ignored --nocapture`。
+- **联测。** 在 `qa/host` 运行 `cargo test --locked --test plugin_football` 离线回放赛程、提醒、交互、断网和重启。
 - **试用决策。** 请追队、挑场和看回放的用户分别完成预约跨日比赛、同轮切换、只揭晓一场。记录误读日期、漏报、重复提醒和剧透。再请每人列出最近想看却没找到的三场球，按用户人数比较「同队杯赛」与「其他联赛」的缺口，决定下一批赛事。进球、终场推送和积分榜等到有明确需求再加。
 
 [开发指南](index.md)

@@ -63,9 +63,8 @@ function island.every(ms,fn)
   assert(ms==1000)
   return periodic
 end
-function island.wait(h,fn)
+function island.wait()
   watching=true
-  change=fn
   return {cancel=function()watching=false end}
 end
 function island.alert(a)alerts[#alerts+1]=a end
@@ -109,7 +108,7 @@ function contains(v,s)
 end
 local win=require "fx_win"
 win.now=function()return tick end
-win.open=function()opened=opened+1;return not open_error end
+win.open=function()opened=opened+1;return true end
 win.trusted=function(port)return port==17800 and not wrongService end
 package.loaded["island.http"]={
   request_async=function(opt,callback)

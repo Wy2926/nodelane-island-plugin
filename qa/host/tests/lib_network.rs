@@ -9,13 +9,12 @@ mod support;
 
 use island_core::activity::HostCommand;
 use island_script::{PluginHost, UnloadResult};
-use std::{env, fs, path::Path};
+use std::{env, path::Path};
 use support::{Fixture, next};
 
 fn start(dll: &Path, script: &str) -> (Fixture, PluginHost) {
     let f = Fixture::new();
-    fs::create_dir(f.dir.join("plugins/island")).unwrap();
-    fs::copy(dll, f.dir.join("plugins/island/network.dll")).unwrap();
+    f.install_modules(dll, &["network"]);
     f.plugin(
         "traffic",
         &format!(
@@ -41,7 +40,7 @@ fn traffic_survives_late_unload_and_restart() {
         return;
     }
     let root = std::path::PathBuf::from(env::var_os("LOCALAPPDATA").unwrap());
-    let dll = cdylib::build(&["network"], false).join("island_network.dll");
+    let dll = cdylib::build(&["network"], false);
     let (_old, mut old) = start(
         &dll,
         r#"

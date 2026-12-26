@@ -26,7 +26,6 @@ package.loaded["island.clipboard"] = {
   end,
 }
 
-local http, live = require "island.http", false
 package.loaded["island.http"] = {
   request_async = function(req, done)
     trace("request")
@@ -57,14 +56,6 @@ package.loaded["island.http"] = {
       assert(#body.text == 1 and body.text[1] == sample and not body.source_lang)
       assert(body.target_lang == (target == "en" and "EN-US" or "ZH-HANS"))
     end
-    -- 在线联测只发送固定例句，只记录状态码，区分传输、限流和解析失败。
-    if live then
-      assert((provider == "google" or provider == "microsoft") and sample == "A blue kite rises.")
-      return http.request_async(req, function(reply, err)
-        trace(reply and ("HTTP " .. reply.status) or (err == "timeout" and "timeout" or "connection failed"))
-        done(reply, err)
-      end)
-    end
     if failure == "start" then return nil, "private detail" end
     if failure == "throw" then error("private detail") end
     pending = done
@@ -92,7 +83,6 @@ island.on("step", function(input)
       ready()
     end
   elseif op == "checking" then checking = true
-  elseif op == "live" then live, sample = true, "A blue kite rises."
   elseif op == "key" then key = arg
   elseif op == "fail" then failure = arg
   elseif op == "sample" then sample = arg

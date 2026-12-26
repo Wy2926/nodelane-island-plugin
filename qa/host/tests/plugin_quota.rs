@@ -465,7 +465,7 @@ fn fixture(settings: &str) -> (MutexGuard<'static, ()>, Fixture) {
     const LIBS: [&str; 2] = ["json", "quota"];
     static DLL: LazyLock<PathBuf> = LazyLock::new(|| cdylib::build(&LIBS, false));
     let f = Fixture::new();
-    f.install_with_http("quota", Some(HTTP));
+    f.install_with_http("quota", HTTP);
     fs::write(
         f.dir.join("config.toml"),
         format!("[plugins.quota.settings]\n{settings}"),
@@ -518,7 +518,7 @@ fn compact(s: &ActivitySnapshot, anchor: Option<&Layout>) -> Layout {
 }
 
 #[track_caller]
-fn check_anchor(s: &ActivitySnapshot) {
+fn check_anchor(s: &ActivitySnapshot) -> Layout {
     let full = expanded(s);
     assert!(!compact(s, Some(&full)).has_elements());
     assert!(!layout::minimal(&s.views, Some(&full), &Monospace).has_elements());
@@ -535,6 +535,7 @@ fn check_anchor(s: &ActivitySnapshot) {
             item.id
         );
     }
+    full
 }
 
 // 预排布局包含隐藏页。只点击宿主当前能命中的图元，翻页和展开也走真实事件。
@@ -700,8 +701,7 @@ fn subscriptions_wallets_remember_page_and_cancel() {
     step(&host, "idle");
     present(&host, Some(Presentation::Expanded));
     let first = step(&host, "ok").unwrap();
-    check_anchor(&first);
-    let view = expanded(&first);
+    let view = check_anchor(&first);
     for (page, expected) in [
         (0, &["Plus", "Max 5x", "91%", "30%", "100%", "35%"][..]),
         (
@@ -842,14 +842,14 @@ fn subscriptions_wallets_remember_page_and_cancel() {
     ));
     change(&mut host, toml::toml! { agy = false });
     let only_plans = step(&host, "plans").unwrap();
-    check_anchor(&only_plans);
+    let view = check_anchor(&only_plans);
     assert!(only_plans.views.expanded.center.is_none());
     assert!(!matches!(
         only_plans.views.expanded.bottom.as_ref().unwrap().kind,
         ViewKind::Pager { .. }
     ));
     assert!(only_plans.views.compact_trailing.is_none());
-    click(&host, &expanded(&only_plans), "刷新额度与余额");
+    click(&host, &view, "刷新额度与余额");
     step(&host, "sync");
     assert_eq!(host.unload("quota"), UnloadResult::Exited);
 }
@@ -1105,23 +1105,20 @@ fn trae_cn_desktop_login_ignores_cli_switch_and_explicit_token_takes_precedence(
         has(&detail, "TRAE CN 客户端") && !has(&detail, "查看更多周期") && !has(&detail, "Token")
     );
     click(&host, &detail, "返回订阅");
-    change(&mut host, "automatic=false".parse().unwrap());
+    change(&mut host, toml::toml! { automatic = false });
     step(&host, "idle");
     change(
         &mut host,
-        r#"
-automatic=true
-background_cli=true
-wallets=[
-    {id="cn", platform="traecn", key="traecn", enabled=true},
-    {id="intl", platform="traeintl", key="traeintl", enabled=true}
-]
-"#
-        .parse()
-        .unwrap(),
+        toml::toml! {
+            automatic = true
+            background_cli = true
+            wallets = [
+                {id="cn", platform="traecn", key="traecn", enabled=true},
+                {id="intl", platform="traeintl", key="traeintl", enabled=true}
+            ]
+        },
     );
     let v = view_after(&host, "regions");
-    let all: Vec<String> = labels(&v).map(|(_, text)| text.to_string()).collect();
     for label in [
         "TRAE CN 令牌",
         "Pro+",
@@ -1131,7 +1128,7 @@ wallets=[
         "$10.00 / $20.00",
         "50%",
     ] {
-        assert!(has(&v, label), "缺少 {label}: {all:?}");
+        assert!(has(&v, label), "缺少 {label}");
     }
     assert!(!has(&v, "TRAE CN 客户端"));
     // 国区改用缓存后依然查询国际版。七张卡分两组，最后一张可独立打开。
@@ -1164,11 +1161,24 @@ fn harness_retries_direct_and_keeps_the_balance_when_cost_fails() {
     let mut host = f.start();
     step(&host, "proxy");
     present(&host, Some(Presentation::Expanded));
-    let v = view_after(&host, "harness");
+    let snapshot = step(&host, "harness").unwrap();
+    let v = check_anchor(&snapshot);
     for label in ["DeepSeek Harness", "¥8.25", "¥12.50", "¥3.25"] {
         assert!(has(&v, label), "缺少 {label}");
     }
     assert_eq!(rings(&v, None), 0);
+    // 余额横排显示金额，竖排只容纳一个图标。
+    assert!(has(&compact(&snapshot, None), "¥8.25"));
+    let ViewKind::VStack(column) = &snapshot.views.compact_vertical.as_ref().unwrap().kind else {
+        panic!("缺少竖排余额")
+    };
+    assert_eq!(column.spacing, 5.);
+    assert_eq!(column.children.len(), 1);
+    let child = &column.children[0];
+    assert_eq!(child.common.key, Some("compact:dsh:logo".into()));
+    assert!(
+        matches!(&child.kind, ViewKind::Image(image) if image.size == Some(Size::new(18., 18.)))
+    );
     click(&host, &v, "刷新额度与余额");
     let v = view_after(&host, "cost_error");
     assert!(has(&v, "¥8.25") && has(&v, "¥12.50") && !has(&v, "¥3.25"));
@@ -1177,41 +1187,6 @@ fn harness_retries_direct_and_keeps_the_balance_when_cost_fails() {
     click(&host, &v, "查看 DeepSeek Harness 详情");
     let detail = view_after(&host, "sync");
     assert!(has(&detail, "现金") && !has(&detail, "Token"));
-    assert_eq!(host.unload("quota"), UnloadResult::Exited);
-}
-
-#[test]
-fn side_vertical_balance_source_shows_only_its_centered_icon() {
-    let (_guard, f) = fixture(
-        "codex=false\nclaude=false\nagy=false\ntrae=false\nworkbuddy=false\nenvironment=false\ndsh=true",
-    );
-    let mut host = f.start();
-    step(&host, "proxy");
-    present(&host, Some(Presentation::Expanded));
-    let snapshot = step(&host, "harness").unwrap();
-    check_anchor(&snapshot);
-    let vertical = snapshot
-        .views
-        .compact_vertical
-        .as_ref()
-        .expect("side vertical view");
-    let ViewKind::VStack(column) = &vertical.kind else {
-        panic!("vertical compact must be a VStack");
-    };
-    assert_eq!(column.spacing, 5.);
-    assert_eq!(column.children.len(), 1);
-    let child = &column.children[0];
-    assert_eq!(child.common.key, Some("compact:dsh:logo".into()));
-    assert!(
-        matches!(&child.kind, ViewKind::Image(image) if image.size == Some(Size::new(18., 18.))),
-        "{child:?}"
-    );
-    // 横排胶囊仍保留余额金额，不能因竖排修复被删掉。
-    let compact = compact(&snapshot, None);
-    assert!(compact.primitives.iter().any(|p| matches!(
-        &p.paint,
-        Paint::Text(t) if t.text.content.contains("¥8.25")
-    )));
     assert_eq!(host.unload("quota"), UnloadResult::Exited);
 }
 
@@ -1273,18 +1248,16 @@ fn workbuddy_authorization_renews_atomically_and_logout_erases_manual_readings()
     assert!(has(&detail_failed, "36%") && !has(&detail_failed, "到期"));
     change(
         &mut host,
-        r#"
-magpie=true
-linked=[{id="one", provider="workbuddy", slot="magpie.first", enabled=true}]
-"#
-        .parse()
-        .unwrap(),
+        toml::toml! {
+            magpie = true
+            linked = [{id="one", provider="workbuddy", slot="magpie.first", enabled=true}]
+        },
     );
     let empty = view_after(&host, "sync");
     click(&host, &empty, "刷新额度与余额");
     let cache = view_after(&host, "cache");
     assert!(has(&cache, "70%") && !has(&cache, "36%"));
-    change(&mut host, "linked=[]".parse().unwrap());
+    change(&mut host, toml::toml! { linked = [] });
     let empty = view_after(&host, "sync");
     click(&host, &empty, "刷新额度与余额");
     // 设置页仍开着，解除最后一个关联后，手动刷新同时触发缓存发现。
@@ -1294,7 +1267,7 @@ linked=[{id="one", provider="workbuddy", slot="magpie.first", enabled=true}]
     assert!(!has(&view_after(&host, "logged_out"), "36%"));
     workbuddy_action(&session, "登录");
     step(&host, "wait");
-    change(&mut host, "sync=false".parse().unwrap());
+    change(&mut host, toml::toml! { sync = false });
     step(&host, "idle");
     drop(session);
     assert_eq!(host.unload("quota"), UnloadResult::Exited);
@@ -1389,7 +1362,7 @@ linked=[{id="one", provider="antigravity", slot="magpie.first", enabled=true}]
     present(&host, Some(Presentation::Expanded));
     let v = view_after(&host, "unread");
     assert!(has(&v, "重置后未读取") && !has(&v, "100%"));
-    change(&mut host, "magpie=false".parse().unwrap());
+    change(&mut host, toml::toml! { magpie = false });
     present(&host, None);
     step(&host, "idle");
     assert_eq!(host.unload("quota"), UnloadResult::Exited);
@@ -1425,7 +1398,7 @@ linked=[
     let detail = view_after(&host, "sync");
     assert!(has(&detail, "额外积分") && has(&detail, "60%"));
     click(&host, &detail, "刷新额度与余额");
-    change(&mut host, "sync=false".parse().unwrap());
+    change(&mut host, toml::toml! { sync = false });
     let paused = view_after(&host, "idle");
     assert!(has(&paused, "额度同步已暂停"));
     click(&host, &paused, "刷新额度与余额");
@@ -1476,8 +1449,7 @@ fn antigravity_never_fills_missing_gemini_windows_from_other_models() {
     assert!(!has(&view, "5 小时") && !has(&view, "到期"));
     step(&host, "reset");
     let snapshot = step(&host, "solo").unwrap();
-    check_anchor(&snapshot);
-    let empty = expanded(&snapshot);
+    let empty = check_anchor(&snapshot);
     assert!(has(&empty, "尚未检测到订阅"));
     assert!(!has(&empty, "Antigravity"));
     assert_eq!(host.unload("quota"), UnloadResult::Exited);
@@ -1567,8 +1539,7 @@ wallets=[
     let mut host = f.start();
     present(&host, Some(Presentation::Expanded));
     let first = step(&host, "doubao").unwrap();
-    check_anchor(&first);
-    let cards = expanded(&first);
+    let cards = check_anchor(&first);
     for label in [
         "豆包 · 工作",
         "标准版",
@@ -1622,8 +1593,7 @@ fn kiro_detects_local_login_and_keeps_bonus_expiry_separate() {
     step(&host, "kiro_login");
     present(&host, Some(Presentation::Expanded));
     let first = step(&host, "kiro").unwrap();
-    check_anchor(&first);
-    let card = expanded(&first);
+    let card = check_anchor(&first);
     for label in [
         "Kiro",
         "PRO",
@@ -1683,8 +1653,7 @@ wallets=[
     let mut host = f.start();
     present(&host, Some(Presentation::Expanded));
     let first = step(&host, "multi").unwrap();
-    check_anchor(&first);
-    let view = expanded(&first);
+    let view = check_anchor(&first);
     for label in ["GLM 套餐 #1", "GLM 套餐 #2", "74%", "40%"] {
         assert!(on_page(&view, 0, label), "缺少 {label}");
     }
@@ -1706,8 +1675,7 @@ wallets=[
     assert!(on_page(&view, 1, "DeepSeek · 工作") && on_page(&view, 1, "¥2.00"));
     click(&host, &view, "下一组账号");
     let last = step(&host, "sync").unwrap();
-    check_anchor(&last);
-    let view = expanded(&last);
+    let view = check_anchor(&last);
     assert!(has(&view, "2/2") && has(&view, "DeepSeek #5") && has(&view, "¥5.00"));
     change(
         &mut host,
@@ -1767,10 +1735,10 @@ fn add_and_replace_deepseek_with_only_a_secret() {
     // 新增实体会收到设置回推；替换密钥只更新凭据库，两次都应主动查询。
     change(&mut host, draft.settings.clone());
     let single = step(&host, "single").unwrap();
-    check_anchor(&single);
+    let view = check_anchor(&single);
     let body = single.views.expanded.bottom.as_ref().unwrap();
     assert!(!matches!(body.kind, ViewKind::Pager { .. }));
-    assert!(has(&expanded(&single), "现金 ¥7.00   赠金 ¥1.00"));
+    assert!(has(&view, "现金 ¥7.00   赠金 ¥1.00"));
     let list = page(&session);
     let PrefsNode::Section { children, .. } = list.tabs[0].children[1].content() else {
         panic!()

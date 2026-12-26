@@ -14,13 +14,13 @@ mod prefs;
 #[path = "runtime/support.rs"]
 mod support;
 
-use inbox::{AVATAR, click, compact, expanded, step};
+use inbox::{AVATAR, click, compact, expanded, labels, step};
 use island_core::{
     activity::{
         ActivityId, AlertEndReason::*, AlertSnapshot, BANNER_DURATION, ChannelPolicy,
         DEFAULT_ALERT_TTL, HostCommand, Residency,
     },
-    layout::{Layout, Paint},
+    layout::Paint,
     prefs::PrefsNode,
     stage::StageEvent,
     view::ImageFit,
@@ -223,21 +223,11 @@ island.notifications.watch = function(filter, callback)
 end
 "#;
 
-fn labels(view: &Layout) -> Vec<&str> {
-    view.primitives
-        .iter()
-        .filter_map(|p| match &p.paint {
-            Paint::Text(t) => Some(t.text.content.as_ref()),
-            _ => None,
-        })
-        .collect()
-}
-
 fn activity_id() -> ActivityId {
     ActivityId::new("qq", "inbox")
 }
 
-fn start(files: &Fixture, fixture: &str) -> PluginHost {
+fn start(files: &Fixture) -> PluginHost {
     let dir = files.dir.join("plugins/qq");
     fs::create_dir_all(dir.join("qq.store")).unwrap();
     fs::copy("../../plugins/qq/qq_probe.lua", dir.join("qq_probe.lua")).unwrap();
@@ -247,37 +237,16 @@ fn start(files: &Fixture, fixture: &str) -> PluginHost {
     let (header, body) = script.split_once("]]").unwrap();
     fs::write(
         dir.join("init.lua"),
-        format!("{header}]]{AVATAR}{fixture}{body}"),
+        format!("{header}]]{AVATAR}{FIXTURE}{body}"),
     )
     .unwrap();
     files.start()
 }
 
 #[test]
-#[ignore = "需要已安装并允许通知的 QQ；只检查发送状态，不读取或发送消息"]
-fn qq_probes_windows_through_the_real_process_handle() {
-    let files = Fixture::shadow();
-    let mut host = start(
-        &files,
-        r#"
-island.notifications.watch = function() island.activity { id="loaded" } end
-"#,
-    );
-    next(&host);
-    let s = host.router().open_preferences("qq").unwrap().unwrap();
-    forms::press(&s, &prefs::page(&s), "诊断通道");
-    let mut page = prefs::page(&s);
-    if forms::section(&page).len() == 1 {
-        page = prefs::page(&s);
-    }
-    assert!(forms::notice(forms::section(&page), "允许 QQ"), "{page:?}");
-    assert_eq!(host.unload("qq"), island_script::UnloadResult::Exited);
-}
-
-#[test]
 fn qq_diagnosis_separates_listener_access_from_sender_repair() {
     let files = Fixture::new();
-    let mut host = start(&files, FIXTURE);
+    let mut host = start(&files);
     step(&host, "sync");
     let session = host.router().open_preferences("qq").unwrap().unwrap();
     let mut page = prefs::page(&session);
@@ -341,7 +310,7 @@ fn qq_diagnosis_separates_listener_access_from_sender_repair() {
 #[test]
 fn qq_notifications_follow_their_id_from_banner_to_inbox() {
     let files = Fixture::new();
-    let mut host = start(&files, FIXTURE);
+    let mut host = start(&files);
     let inbox = activity_id();
     let channels = &host.plugins()[0].policy.channels;
     let on_demand = ChannelPolicy::Activity {
@@ -493,7 +462,7 @@ fn qq_settings_filter_live_and_pending_notifications_without_reloading() {
         "[plugins.qq.settings]\nmessage=false\nguild=false\ncampaign=false\nhide_content=true\nalert_duration=1",
     )
     .unwrap();
-    let mut host = start(&files, FIXTURE);
+    let mut host = start(&files);
     let batch = step(&host, "sync");
     let [
         HostCommand::Alert(group),

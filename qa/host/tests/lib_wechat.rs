@@ -1,79 +1,22 @@
 //! 验证 island.wechat 原生 DLL 的 ABI 校验、看门狗配对、多 VM 隔离、Lua 封装与卸载释放。
-#[path = "common/cdylib.rs"]
-mod cdylib;
-#[path = "common/files.rs"]
-mod files;
+#[allow(dead_code)]
+#[path = "common/watch.rs"]
+mod watch;
 
-use files::{Files, temp::transient};
-use island_core::activity::HostCommand;
-use island_script::{PluginHost, UnloadResult, trusted_vm};
-use mlua::{LightUserData, Lua, Table};
+use mlua::{Lua, Table};
 use std::{
     ffi::{CStr, c_char, c_int},
-    fs,
-    os::windows::fs::OpenOptionsExt,
-    path::{Path, PathBuf},
-    sync::{
-        LazyLock, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread::{self, ThreadId},
-    time::{Duration, Instant},
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
 };
-use windows::{Win32::System::LibraryLoader::GetModuleHandleW, core::HSTRING};
+use watch::{API, Api, Files, Result, busy_pairs, module_files};
 
-type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
-
-fn install_dll(root: &Path) -> Result<PathBuf> {
-    static DLL: LazyLock<PathBuf> =
-        LazyLock::new(|| cdylib::build(&["wechat"], false).join("island_wechat.dll"));
-    let dir = root.join("plugins/island");
-    fs::create_dir_all(&dir)?;
-    let dll = dir.join("wechat.dll");
-    fs::copy(&*DLL, &dll)?;
-    Ok(dll)
-}
-
-fn module_files() -> Result<Files> {
-    let files = Files::in_temp("Island wechat")?;
-    install_dll(&files.dir)?;
-    Ok(files)
-}
-
-fn vm(files: &Files) -> mlua::Result<Lua> {
-    // SAFETY: 仅加载当前工作区编译的受信任模块与本测试内嵌 Lua 脚本。
-    let lua = unsafe { trusted_vm() };
-    let package = lua.globals().get::<Table>("package")?;
-    package.set("path", "")?;
-    package.set("cpath", files.dir.join("plugins/?.dll").to_str().unwrap())?;
-    Ok(lua)
-}
-
-#[repr(C)]
-struct Api {
-    abi_version: u32,
-    size: u32,
-    post: Option<unsafe extern "C" fn(u64, *const c_char, *const c_char, usize) -> c_int>,
-    log: Option<extern "C" fn(u64, c_int, *const c_char)>,
-    busy_begin: Option<extern "C" fn(u64)>,
-    busy_end: Option<extern "C" fn(u64)>,
-}
-
+const MODULE: &str = "wechat";
 const PLUGIN: u64 = (1 << 33) + 11;
 const OWNER: u64 = PLUGIN + 1;
 const SURVIVOR: u64 = PLUGIN + 2;
 
-const API: Api = Api {
-    abi_version: 2,
-    size: size_of::<Api>() as u32,
-    post: Some(post),
-    log: Some(log),
-    busy_begin: Some(busy_begin),
-    busy_end: Some(busy_end),
-};
-
 static BAD_POST: AtomicBool = AtomicBool::new(false);
-static BUSY: Mutex<Vec<(ThreadId, u64, i32)>> = Mutex::new(Vec::new());
 
 unsafe extern "C" fn post(
     _plugin: u64,
@@ -93,110 +36,29 @@ unsafe extern "C" fn post(
         -1
     }
 }
-extern "C" fn log(_: u64, _: c_int, _: *const c_char) {}
-extern "C" fn busy_begin(plugin: u64) {
-    BUSY.lock()
-        .unwrap()
-        .push((thread::current().id(), plugin, 1));
-}
-extern "C" fn busy_end(plugin: u64) {
-    BUSY.lock()
-        .unwrap()
-        .push((thread::current().id(), plugin, -1));
-}
 
-fn busy_pairs(plugin: u64, operation: &str) -> usize {
-    let caller = thread::current().id();
-    let calls: Vec<_> = BUSY
-        .lock()
-        .unwrap()
-        .extract_if(.., |(id, handle, _)| *id == caller || *handle == plugin)
-        .collect();
-    let pairs = calls.len() / 2;
-    let mut depth = 0;
-    for (tid, handle, delta) in calls {
-        assert_eq!(tid, caller, "{operation}: plugin thread");
-        assert_eq!(handle, plugin, "{operation}: plugin handle");
-        depth += delta;
-        assert!(depth >= 0, "{operation}: busy_end before busy_begin");
-    }
-    assert_eq!(depth, 0, "{operation}: unmatched busy_begin");
-    pairs
-}
-
-fn mock_host(lua: &Lua, api: &'static Api, plugin: u64) -> mlua::Result<()> {
-    let island = lua.create_table()?;
-    island.set(
-        "native_api",
-        lua.create_function(move |_, ()| {
-            Ok(LightUserData(std::ptr::from_ref(api).cast_mut().cast()))
-        })?,
-    )?;
-    island.set(
-        "native_handle",
-        lua.create_function(move |_, ()| Ok(plugin))?,
-    )?;
-    island.set(
+fn mock_vm(files: &Files, api: &'static Api, plugin: u64) -> mlua::Result<Lua> {
+    let lua = watch::mock_vm(files, api, plugin)?;
+    lua.globals().get::<Table>("island")?.set(
         "on",
         lua.create_function(|_, (_ev, _fn): (String, mlua::Function)| Ok(()))?,
     )?;
-    lua.globals().set("island", island)
+    Ok(lua)
 }
 
 #[test]
 fn require_rejects_incompatible_abi_tables_and_invalid_handles() -> Result {
-    const INVALID: &[(&str, Api)] = &[
-        (
-            "short ABI 2 table",
-            Api {
-                size: API.size - 1,
-                ..API
-            },
-        ),
-        (
-            "ABI 1 table",
-            Api {
-                abi_version: 1,
-                ..API
-            },
-        ),
-        (
-            "no busy_begin",
-            Api {
-                busy_begin: None,
-                ..API
-            },
-        ),
-        (
-            "no busy_end",
-            Api {
-                busy_end: None,
-                ..API
-            },
-        ),
-    ];
     let files = module_files()?;
-    for (case, api) in INVALID {
-        let lua = vm(&files)?;
-        mock_host(&lua, api, PLUGIN)?;
+    for (case, api) in watch::INVALID_API {
+        let lua = mock_vm(&files, api, PLUGIN)?;
         let err = lua.load("require 'island.wechat'").exec().expect_err(case);
         assert!(
             err.to_string().contains("ABI 2") || err.to_string().contains("watchdog"),
             "{case}: {err}"
         );
     }
-    for handle in [
-        "nil",
-        "false",
-        "'7'",
-        "-1",
-        "1.5",
-        "0/0",
-        "math.huge",
-        "2^64",
-    ] {
-        let lua = vm(&files)?;
-        mock_host(&lua, &API, PLUGIN)?;
+    for handle in watch::INVALID_HANDLES {
+        let lua = mock_vm(&files, &API, PLUGIN)?;
         lua.load(format!(
             "island.native_handle = function() return {handle} end"
         ))
@@ -284,18 +146,11 @@ fn lua_wrapper_delivers_batches_validates_arguments_and_masks_callback_errors() 
     .unwrap();
 }
 
-fn remove_unlocked_dll(dll: &Path) -> std::io::Result<()> {
-    transient(|| fs::File::options().write(true).share_mode(0).open(dll))?;
-    transient(|| fs::remove_file(dll))
-}
-
 #[test]
 fn two_vms_and_plugin_host_unload_cleanly_within_budget() -> Result {
     let files = module_files()?;
-    let owner = vm(&files)?;
-    let survivor = vm(&files)?;
-    mock_host(&owner, &API, OWNER)?;
-    mock_host(&survivor, &API, SURVIVOR)?;
+    let owner = mock_vm(&files, &API, OWNER)?;
+    let survivor = mock_vm(&files, &API, SURVIVOR)?;
 
     owner
         .load(
@@ -330,10 +185,7 @@ fn two_vms_and_plugin_host_unload_cleanly_within_budget() -> Result {
     assert!(!BAD_POST.load(Ordering::Relaxed));
 
     // 在真实 PluginHost 中加载、重启监听并在 500 ms 内完成卸载与 DLL 释放。
-    let host_files = Files::shadow();
-    let dll = install_dll(&host_files.dir)?;
-    let path = HSTRING::from(dll.canonicalize()?.as_path());
-    host_files.plugin(
+    watch::check_unload(
         "wechat-lib-test",
         r#"
         local w = require "island.wechat"
@@ -345,26 +197,7 @@ fn two_vms_and_plugin_host_unload_cleanly_within_budget() -> Result {
         assert(w.watch(sink))
         island.activity { id = "ready" }
     "#,
-    );
-    // SAFETY: 临时夹具目录仅包含本测试脚本与刚构建的工作区 DLL。
-    let mut host = unsafe { PluginHost::open(&host_files.dir) }?;
-    let output = host.recv_timeout(Duration::from_secs(5));
-    // SAFETY: 仅检查模块句柄是否已载入，不增加引用计数。
-    let loaded = unsafe { GetModuleHandleW(&path) };
-    let start = Instant::now();
-    let unload = host.unload("wechat-lib-test");
-    let elapsed = start.elapsed();
-
-    assert!(
-        matches!(&output, Some(HostCommand::Upsert(s)) if s.id.id.as_ref() == "ready"),
-        "expected ready activity, got {output:?}"
-    );
-    loaded?;
-    assert_eq!(unload, UnloadResult::Exited);
-    assert!(
-        elapsed < Duration::from_millis(500),
-        "unloading wechat-lib-test took {elapsed:?}"
-    );
-    remove_unlocked_dll(&dll)?;
-    Ok(())
+        "ready",
+        Duration::from_secs(5),
+    )
 }

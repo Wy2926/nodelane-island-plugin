@@ -9,7 +9,6 @@ mod support;
 
 use island_core::activity::HostCommand;
 use island_script::UnloadResult;
-use std::fs;
 use support::{Fixture, next};
 
 #[test]
@@ -18,13 +17,8 @@ fn dll_validates_inputs_extracts_shell_icons_and_joins_worker_on_unload() {
     if !appdata::isolated(&fixture.dir).unwrap() {
         return;
     }
-    let module = fixture.dir.join("plugins/island");
-    fs::create_dir(&module).unwrap();
-    fs::copy(
-        cdylib::build(&["shortcuts"], false).join("island_shortcuts.dll"),
-        module.join("shortcuts.dll"),
-    )
-    .unwrap();
+    let modules = ["shortcuts"];
+    fixture.install_modules(&cdylib::build(&modules, false), &modules);
 
     let target = fixture.dir.to_string_lossy();
     let script = r#"

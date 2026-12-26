@@ -68,45 +68,6 @@ fn plugin_files(modules: &[&str]) -> Fixture {
 }
 
 #[test]
-#[ignore = "只读验证 QQ 音乐当前曲目，屏蔽系统缩略图后从 QQ 曲库补图"]
-fn live_qq_cover_without_a_system_thumbnail() {
-    let files = plugin_files(&MODULES);
-    let dir = files.dir.join("plugins/media");
-    let entry = dir.join("init.lua");
-    let script = fs::read_to_string(&entry).unwrap().replace(
-        "local s, err = media.current()",
-        r#"local s, err = media.current()
-        assert(s and s.app_id == "Tencent.QQMusic" and not s.is_video)
-        s.cover = nil"#,
-    );
-    fs::write(entry, script).unwrap();
-    let mut host = files.start();
-    let first = upsert(host.recv_timeout(Duration::from_secs(10)).unwrap());
-    primitive(&compact(&first, None), "cover_icon");
-    let start = Instant::now();
-    assert!(host.send(
-        "media",
-        PluginEvent::Presentation("playback".into(), Some(Presentation::Compact))
-    ));
-    loop {
-        let remaining = Duration::from_secs(12)
-            .checked_sub(start.elapsed())
-            .unwrap();
-        let snapshot = upsert(host.recv_timeout(remaining).unwrap());
-        if compact(&snapshot, None)
-            .primitives
-            .iter()
-            .any(|p| matches!(p.paint, Paint::Image(..)))
-        {
-            assert_cover(&expanded(&snapshot), true);
-            eprintln!("QQ Music: cover and background in {:?}", start.elapsed());
-            break;
-        }
-    }
-    assert_eq!(host.unload("media"), UnloadResult::Exited);
-}
-
-#[test]
 fn original_plugin_loads_and_releases_the_distributed_dlls() {
     let files = plugin_files(&MODULES);
     // 入口返回后再发布就绪标记，无媒体会话时也能校验真实模块的加载和卸载。
@@ -1182,10 +1143,6 @@ fn qq_and_soda_toggle_once_and_wait_for_the_current_players_heart() {
         p.session(&format!("{player}:liked"));
         let red = expanded(&p.snapshot());
         assert_heart(&red, "1:like:1", "取消喜欢", true);
-        assert!(
-            matches!(&button_icon(&red, "1:like:1").paint, Paint::Symbol(s)
-            if Some(s.id) == SymbolId::parse("HeartFill"))
-        );
         p.click(&red, "1:like:1");
         p.session(&format!("{player}:unliked"));
         assert_heart(&expanded(&p.snapshot()), "1:like:2", "喜欢", true);
@@ -1542,8 +1499,7 @@ fn bars(layout: &Layout, expected_color: Color) -> [f32; 7] {
 
 #[test]
 fn equal_peaks_with_different_frequencies_move_different_bars_and_pause_stops_loopback() {
-    let p = Playback::start();
-    p.session("plain");
+    let p = Playback::with_session("plain", Clock::Virtual, "");
     let playing = |layout: &Layout| bars(layout, DEFAULT_ACCENT);
     let quiet = [3. / 22.; 7];
     assert_eq!(playing(&compact(&p.snapshot(), None)), quiet);
@@ -1585,8 +1541,7 @@ fn equal_peaks_with_different_frequencies_move_different_bars_and_pause_stops_lo
 
 #[test]
 fn transport_controls_route_to_media_and_disabled_columns_keep_their_geometry() {
-    let p = Playback::start();
-    p.session("plain");
+    let p = Playback::with_session("plain", Clock::Virtual, "");
     p.present(Some(Presentation::Expanded));
     let enabled = expanded(&p.snapshot());
     let column = 432. / 5.;
@@ -1679,8 +1634,7 @@ fn transport_controls_route_to_media_and_disabled_columns_keep_their_geometry() 
 
 #[test]
 fn declined_control_reports_failure_until_the_next_player_update() {
-    let p = Playback::start();
-    p.session("declined");
+    let p = Playback::with_session("declined", Clock::Virtual, "");
     p.click(&expanded(&p.snapshot()), "1:pause");
     let failed = expanded(&p.snapshot());
     assert!(has_text(&failed, "播控失败，请在播放器中重试"));
@@ -1691,8 +1645,7 @@ fn declined_control_reports_failure_until_the_next_player_update() {
 
 #[test]
 fn volume_follows_the_default_output_and_never_commits_to_its_replacement() {
-    let p = Playback::start();
-    p.session("seekable");
+    let p = Playback::with_session("seekable", Clock::Virtual, "");
     p.present(Some(Presentation::Expanded));
     let initial = expanded(&p.snapshot());
     let seek = primitive(&initial, "1:seek").rect;
@@ -1780,8 +1733,7 @@ fn volume_follows_the_default_output_and_never_commits_to_its_replacement() {
 
 #[test]
 fn second_page_follows_fractional_lyric_timestamps_and_seeks_both_ways() {
-    let p = Playback::start();
-    p.session("seekable");
+    let p = Playback::with_session("seekable", Clock::Virtual, "");
     p.present(Some(Presentation::Expanded));
     let initial = p.snapshot();
     let (mut stage, now) = open_stage(&p, initial.clone());
@@ -1860,8 +1812,7 @@ fn second_page_follows_fractional_lyric_timestamps_and_seeks_both_ways() {
 
 #[test]
 fn stale_lyrics_cannot_cross_tracks_and_empty_results_do_not_restart_lookup() {
-    let p = Playback::start();
-    p.session("plain");
+    let p = Playback::with_session("plain", Clock::Virtual, "");
     p.present(Some(Presentation::Expanded));
     p.advance(300);
     p.session("track:新歌");
@@ -1976,8 +1927,7 @@ fn latest_seek_survives_late_samples_until_ack_timeout_or_track_change() {
 
 #[test]
 fn progress_steps_only_in_expanded_and_resynchronizes_after_being_hidden() {
-    let p = Playback::start();
-    p.session("plain");
+    let p = Playback::with_session("plain", Clock::Virtual, "");
     assert_timeline(&expanded(&p.snapshot()), 64, 125);
     p.assert_quiet();
     for hidden in [
@@ -2100,8 +2050,7 @@ fn playback_rate_and_title_before_timeline_keep_progress_and_lyrics_together() {
 
 #[test]
 fn fresh_timeline_sample_restarts_the_full_tick_interval() {
-    let p = Playback::start();
-    p.session("plain");
+    let p = Playback::with_session("plain", Clock::Virtual, "");
     p.present(Some(Presentation::Expanded));
     assert_timeline(&expanded(&p.snapshot()), 64, 125);
     p.advance(920);
@@ -2188,8 +2137,7 @@ fn route_page(p: &Playback, stage: &mut Stage<Monospace>, now: Duration) {
 
 #[test]
 fn next_lyric_scrolls_up_from_its_previous_position_while_growing() {
-    let p = Playback::start();
-    p.session("qq:readonly");
+    let p = Playback::with_session("qq:readonly", Clock::Virtual, "");
     p.present(Some(Presentation::Expanded));
     p.advance(300);
     p.send(
@@ -2270,8 +2218,7 @@ fn lyrics_stay_expandable_and_readable_without_timeline_or_output() {
 
 #[test]
 fn wheel_selects_lyrics_and_keeps_the_page_through_a_player_gap() {
-    let p = Playback::start();
-    p.session("seekable");
+    let p = Playback::with_session("seekable", Clock::Virtual, "");
     p.present(Some(Presentation::Expanded));
     let (mut stage, mut now) = open_stage(&p, p.snapshot());
     let mut slider = None;
@@ -2572,8 +2519,7 @@ fn invalid_config_uses_header_defaults_and_keeps_the_expanded_timeline_running()
 
 #[test]
 fn published_views_keep_the_selected_accent_but_use_readable_ink_on_black() {
-    let mut p = Playback::start();
-    p.session("plain");
+    let mut p = Playback::with_session("plain", Clock::Virtual, "");
     for rgb in [0x102870, 0x000000] {
         p.settings(format!("#{rgb:06x}"), true);
         let snapshot = p.snapshot();

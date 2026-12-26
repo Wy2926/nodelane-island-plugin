@@ -12,14 +12,14 @@ mod preview;
 #[path = "runtime/support.rs"]
 mod support;
 
-use inbox::{AVATAR, click, compact, expanded, press, step};
+use inbox::{AVATAR, click, compact, expanded, labels, press, step};
 use island_core::{
     activity::{
         ActivityId, AlertEndReason::*, AlertSnapshot, ChannelPolicy, DEFAULT_ALERT_TTL,
         HostCommand, Residency,
     },
     arbiter::Owner,
-    layout::{Layout, Paint},
+    layout::Paint,
     stage::StageEvent,
     theme::palette::Role,
     view::ImageFit,
@@ -156,16 +156,6 @@ const TIME_PATCH: &str = r#"
 _G.__mock_time = "10:40"
 os.date = function(fmt) assert(fmt == "%H:%M"); return _G.__mock_time end
 "#;
-
-fn labels(view: &Layout) -> Vec<&str> {
-    view.primitives
-        .iter()
-        .filter_map(|p| match &p.paint {
-            Paint::Text(t) => Some(t.text.content.as_ref()),
-            _ => None,
-        })
-        .collect()
-}
 
 #[derive(Clone, Copy)]
 struct WeChatPrefs {

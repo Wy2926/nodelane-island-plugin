@@ -61,10 +61,8 @@ fn discovers_the_header_and_runs_with_the_shipped_power_dll() {
     ];
     assert_eq!(battery.policy.channels, channels.into());
 
-    let dll = cdylib::build(&["power"], false).join("island_power.dll");
-    let lib = f.dir.join("plugins");
-    fs::create_dir_all(lib.join("island")).unwrap();
-    fs::copy(dll, lib.join("island/power.dll")).unwrap();
+    let modules = ["power"];
+    f.install_modules(&cdylib::build(&modules, false), &modules);
 
     // 无电池时不会发布快照，用同一 VM 中的测试回执确认原脚本已执行完毕。
     let runner = Fixture::new();

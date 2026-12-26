@@ -21,6 +21,4 @@ foreach ($name in 'mijia','json') {
 
 扩展设备先在 `libs/island-mijia/src/devices.rs` 的 `fields` 中按设备类别、服务角色和字段类型绑定。每个字段必须唯一、可读；写操作还要核对权限、值域和设备联锁。路由器使用上游 `router::load`，水暖毯分区对照 `living-details.ts` 和具体版本的公开规格。`view.lua` 为偏好与桌面共用电源、调节项和读数定义。新增写入项时同步 `control`、模块声明和联测。
 
-根目录 `cargo test --locked -p island-mijia` 验证能力绑定和回读。在 `qa/host` 运行 `cargo test --locked --test plugin_mijia`，使用模拟云端、真实 DLL 和宿主，不发出设备指令。
-
-联网验证入口：在 `qa/host` 运行 `cargo test --locked --test plugin_mijia live_qr_and_cancel_poll -- --ignored`。上游读取或创建本机安装标识，宿主解码小米登录二维码后立即取消轮询。账号确认、家庭目录和设备控制需在开发宿主内扫码实测。
+根目录 `cargo test --locked -p island-mijia` 验证能力绑定和回读。在 `qa/host` 运行 `cargo test --locked --test plugin_mijia`，使用模拟云端、真实 DLL 和宿主回放扫码、取消和设备操作，不发出设备指令。账号确认、家庭目录和设备控制需在开发宿主内扫码实测。

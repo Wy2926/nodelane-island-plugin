@@ -1140,22 +1140,18 @@ mod tests {
         if env::var_os("ISLAND_QUOTA_FIXTURE").is_some() {
             return app_server_fixture();
         }
-        check_app_server("codex");
-    }
-
-    fn check_app_server(kind: &str) {
         let child = Command::new(env::current_exe().unwrap())
             .args([
                 "--exact",
                 std::thread::current().name().unwrap(),
                 "--nocapture",
             ])
-            .env("ISLAND_QUOTA_FIXTURE", kind)
+            .env("ISLAND_QUOTA_FIXTURE", "codex")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        let mut job = Request::new(child, kind == "codex").unwrap();
+        let mut job = Request::new(child, true).unwrap();
         loop {
             if let Some(body) = job.poll().unwrap() {
                 assert_eq!(body, br#"{"rateLimits":{}}"#);

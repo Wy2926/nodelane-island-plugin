@@ -47,14 +47,12 @@ impl Fixture {
         Self::with_plugins("Island runtime")
     }
 
-    pub fn install_with_http(&self, id: &str, mock: Option<&str>) {
+    pub fn install_with_http(&self, id: &str, mock: &str) {
         let mut entry = fs::read_to_string(format!("../../plugins/{id}/init.lua")).unwrap();
-        if let Some(mock) = mock {
-            // 保留入口首部的声明，首次 require 前替换宿主的 HTTP 加载器。
-            let start = entry.find("]]").unwrap() + 2;
-            let preload = format!("\npackage.preload['island.http'] = function()\n{mock}\nend\n");
-            entry.insert_str(start, &preload);
-        }
+        // 保留入口首部的声明，首次 require 前替换宿主的 HTTP 加载器。
+        let start = entry.find("]]").unwrap() + 2;
+        let preload = format!("\npackage.preload['island.http'] = function()\n{mock}\nend\n");
+        entry.insert_str(start, &preload);
         fs::write(self.dir.join(format!("plugins/{id}.lua")), entry).unwrap();
     }
 

@@ -3,7 +3,7 @@ use crate::support::next;
 use island_core::{
     activity::{ActivityId, ActivitySnapshot, ActivityViews, HostCommand},
     arbiter::Owner,
-    layout::{self, CompactKind, Identity, Layout, Monospace, NodeId, Primitive},
+    layout::{self, CompactKind, Identity, Layout, Monospace, NodeId, Paint, Primitive},
     stage::StageEvent,
 };
 use island_script::{PluginEvent, PluginHost};
@@ -56,6 +56,17 @@ pub fn compact(views: &ActivityViews, anchor: Option<&Layout>) -> Layout {
 
 pub fn expanded(views: &ActivityViews) -> Layout {
     layout::expanded(views, views.expanded.size, 1280., &Monospace)
+}
+
+#[allow(dead_code, reason = "仅部分消息插件校验完整的文字顺序")]
+pub fn labels(view: &Layout) -> Vec<&str> {
+    view.primitives
+        .iter()
+        .filter_map(|p| match &p.paint {
+            Paint::Text(t) => Some(t.text.content.as_ref()),
+            _ => None,
+        })
+        .collect()
 }
 
 pub fn click(host: &PluginHost, view: &Layout, key: &str) {

@@ -84,7 +84,8 @@ fn mail_tunnels_before_tls_or_starttls_and_respects_windows_bypass() {
         }
         return;
     };
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    // 独立回环地址隔开本机软件对 127.0.0.1 新端口的探测，避免混入无关 CONNECT。
+    let listener = TcpListener::bind("127.0.0.2:0").unwrap();
     let _profile = profile(&listener.local_addr().unwrap().to_string(), &bypass);
     let _runtime = Runtime::start().unwrap();
     let stop = AtomicBool::new(false);
@@ -131,7 +132,10 @@ fn mail_tunnels_before_tls_or_starttls_and_respects_windows_bypass() {
             .write_all(b"HTTP/1.1 200 OK\r\n\r\n220 ready\r\n")
             .unwrap();
         for (command, reply) in [
-            ("EHLO island.local\r\n", "250 STARTTLS\r\n"),
+            (
+                "EHLO island.local\r\n",
+                "250-STARTTLS\r\n250 AUTH LOGIN PLAIN\r\n",
+            ),
             ("STARTTLS\r\n", "220 go ahead\r\n"),
         ] {
             let mut buf = vec![0; command.len()];

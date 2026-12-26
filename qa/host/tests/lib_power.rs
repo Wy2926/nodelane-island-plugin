@@ -1,45 +1,13 @@
 //! island.power DLL 及各 VM 独立订阅的黑盒测试。
-#[path = "common/cdylib.rs"]
-mod cdylib;
-#[path = "common/files.rs"]
-mod files;
+#[allow(dead_code)]
+#[path = "common/watch.rs"]
+mod watch;
 
-use files::Files;
-use island_core::activity::HostCommand;
-use island_script::{PluginEvent, PluginHost, UnloadResult, discover, trusted_vm};
-use mlua::{LightUserData, Lua, Table};
-use std::{
-    cell::RefCell,
-    ffi::{c_char, c_int},
-    fs,
-    path::{Path, PathBuf},
-    sync::LazyLock,
-    time::Duration,
-};
-use windows::{
-    Win32::{Foundation::ERROR_MOD_NOT_FOUND, System::LibraryLoader::GetModuleHandleW},
-    core::HSTRING,
-};
+use mlua::LightUserData;
+use std::ffi::{c_char, c_int};
+use watch::{API, Result, address, busy_pairs, expect_handle, mock_vm, module_files, vm};
 
-type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
-
-fn install(files: &Files) -> Result<PathBuf> {
-    static DLL: LazyLock<PathBuf> =
-        LazyLock::new(|| cdylib::build(&["power"], false).join("island_power.dll"));
-    let lib = files.dir.join("plugins");
-    fs::create_dir_all(lib.join("island"))?;
-    fs::copy(&*DLL, lib.join("island/power.dll"))?;
-    Ok(lib)
-}
-
-fn vm(lib: &Path) -> mlua::Result<Lua> {
-    // SAFETY: These VMs run the test chunks and the workspace DLL built above.
-    let lua = unsafe { trusted_vm() };
-    let package = lua.globals().get::<Table>("package")?;
-    package.set("path", "")?;
-    package.set("cpath", lib.join("?.dll"))?;
-    Ok(lua)
-}
+const MODULE: &str = "power";
 
 const MISSING_API: &str = r##"
     local function missing(...)
@@ -56,8 +24,8 @@ const MISSING_API: &str = r##"
 
 #[test]
 fn standalone_status_and_missing_api() -> Result {
-    let files = Files::in_temp("Island power")?;
-    let lua = vm(&install(&files)?)?;
+    let files = module_files()?;
+    let lua = vm(&files)?;
     lua.load(r#"
         assert(island == nil)
         power = require "island.power"
@@ -119,56 +87,8 @@ fn standalone_status_and_missing_api() -> Result {
     Ok(())
 }
 
-// Mirror the ABI 2 prefix in island.h with nullable callback slots for the invalid inputs.
-#[repr(C)]
-struct Api {
-    version: u32,
-    size: u32,
-    post: Option<extern "C" fn(u64, *const c_char, *const c_char, usize) -> c_int>,
-    log: extern "C" fn(u64, c_int, *const c_char),
-    busy_begin: Option<extern "C" fn(u64)>,
-    busy_end: Option<extern "C" fn(u64)>,
-}
-
 extern "C" fn post(_: u64, _: *const c_char, _: *const c_char, _: usize) -> c_int {
     0
-}
-extern "C" fn log(_: u64, _: c_int, _: *const c_char) {}
-thread_local! {
-    static BUSY_BEGIN: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
-    static BUSY_END: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
-}
-extern "C" fn begin(handle: u64) {
-    BUSY_BEGIN.with_borrow_mut(|handles| handles.push(handle));
-}
-extern "C" fn end(handle: u64) {
-    BUSY_END.with_borrow_mut(|handles| handles.push(handle));
-}
-
-const API: Api = Api {
-    version: 2,
-    size: size_of::<Api>() as u32,
-    post: Some(post),
-    log,
-    busy_begin: Some(begin),
-    busy_end: Some(end),
-};
-
-fn address<T>(api: &'static T) -> LightUserData {
-    LightUserData(std::ptr::from_ref(api).cast_mut().cast())
-}
-
-fn provide_api(lua: &Lua, handle: u64) -> mlua::Result<()> {
-    let island = lua.create_table()?;
-    island.set(
-        "native_api",
-        lua.create_function(|_, ()| Ok(address(&API)))?,
-    )?;
-    island.set(
-        "native_handle",
-        lua.create_function(move |_, ()| Ok(handle))?,
-    )?;
-    lua.globals().set("island", island)
 }
 
 #[test]
@@ -183,38 +103,11 @@ fn require_rejects_each_invalid_host_with_an_abi_2_error() -> Result {
         version: 2,
         size: 8,
     };
-    // For a truncated final slot, leave valid callbacks behind the advertised prefix.
-    static INVALID: &[(&str, Api)] = &[
-        ("ABI 1", Api { version: 1, ..API }),
-        (
-            "truncated busy_end",
-            Api {
-                size: API.size - 1,
-                ..API
-            },
-        ),
-        ("missing post", Api { post: None, ..API }),
-        (
-            "missing busy_begin",
-            Api {
-                busy_begin: None,
-                ..API
-            },
-        ),
-        (
-            "missing busy_end",
-            Api {
-                busy_end: None,
-                ..API
-            },
-        ),
-    ];
-    let files = Files::in_temp("Island power")?;
-    let lua = vm(&install(&files)?)?;
-    provide_api(&lua, 1)?;
+    let files = module_files()?;
+    let lua = mock_vm(&files, &API, 1)?;
     let invalid = lua.create_table()?;
     invalid.set("eight-byte header", address(&SHORT))?;
-    for (case, api) in INVALID {
+    for (case, api) in watch::INVALID_API.iter().chain([&watch::NO_POST]) {
         invalid.set(*case, address(api))?;
     }
     invalid.set("null pointer", LightUserData(std::ptr::null_mut()))?;
@@ -263,9 +156,8 @@ fn require_rejects_each_invalid_host_with_an_abi_2_error() -> Result {
 
 #[test]
 fn watch_validates_event_names_and_anchors_each_subscription_until_cancel() -> Result {
-    let files = Files::in_temp("Island power")?;
-    let lua = vm(&install(&files)?)?;
-    provide_api(&lua, 1)?;
+    let files = module_files()?;
+    let lua = mock_vm(&files, &API, 1)?;
     lua.load(
         r#"
         local power = require "island.power"
@@ -308,27 +200,19 @@ fn watch_validates_event_names_and_anchors_each_subscription_until_cancel() -> R
 
 #[test]
 fn same_dll_keeps_the_native_api_local_to_each_vm() -> Result {
-    let files = Files::in_temp("Island power")?;
-    let lib = install(&files)?;
-    let first = vm(&lib)?;
-    let second = vm(&lib)?;
-    let standalone = vm(&lib)?;
-    provide_api(&first, 11)?;
-    provide_api(&second, 22)?;
-    for lua in [&first, &second, &standalone] {
+    let files = module_files()?;
+    let first = mock_vm(&files, &API, 11)?;
+    let second = mock_vm(&files, &API, 22)?;
+    let standalone = vm(&files)?;
+    for (lua, handle) in [(&first, 11), (&second, 22)] {
         lua.load(r#"power = require "island.power""#).exec()?;
+        busy_pairs(handle, "require");
     }
-    // Blocking reads, registrations and joins use the calling VM's watchdog callbacks.
-    let expect_handle = |handle| {
-        let calls = BUSY_BEGIN.take();
-        assert_eq!(calls, BUSY_END.take(), "unpaired watchdog calls");
-        assert!(
-            !calls.is_empty() && calls.iter().all(|&id| id == handle),
-            "expected watchdog callbacks for {handle}, got {calls:?}"
-        );
-    };
-    BUSY_BEGIN.with_borrow_mut(Vec::clear);
-    BUSY_END.with_borrow_mut(Vec::clear);
+    standalone
+        .load(r#"power = require "island.power""#)
+        .exec()?;
+    // 独立 VM 不能借用其他 VM 的回调，也不能让加载记录混入下一次状态查询。
+    assert_eq!(busy_pairs(11, "standalone require"), 0);
     first
         .load("assert(type(assert(power.status())) == 'table')")
         .exec()?;
@@ -352,31 +236,9 @@ fn same_dll_keeps_the_native_api_local_to_each_vm() -> Result {
     Ok(())
 }
 
-fn mapped(path: &Path) -> windows::core::Result<bool> {
-    // SAFETY: Query the absolute name without taking a reference or using the borrowed handle.
-    match unsafe { GetModuleHandleW(&HSTRING::from(path)) } {
-        Ok(_) => Ok(true),
-        Err(e) if e.code() == ERROR_MOD_NOT_FOUND.to_hresult() => Ok(false),
-        Err(e) => Err(e),
-    }
-}
-
-fn expect_activity(host: &PluginHost, id: String) {
-    let command = host
-        .recv_timeout(Duration::from_secs(5))
-        .expect("power probe Activity");
-    assert!(
-        matches!(&command, HostCommand::Upsert(s) if s.id.plugin.as_ref() == "power-probe" && s.id.id.as_ref() == id),
-        "expected power-probe/{id}, got {command:?}"
-    );
-}
-
 #[test]
 fn plugin_host_joins_and_unmaps_the_active_watch_on_every_reload_and_unload() -> Result {
-    let files = Files::shadow();
-    let lib = install(&files)?;
-    let dll = lib.join("island/power.dll").canonicalize()?;
-    files.plugin(
+    watch::check_reloads(
         "power-probe",
         r#"
         local generation = tostring(island.native_handle())
@@ -390,33 +252,6 @@ fn plugin_host_joins_and_unmaps_the_active_watch_on_every_reload_and_unload() ->
         end)
         island.activity {id="ready-" .. generation}
     "#,
-    );
-    let spec = discover(&files.dir)?.plugins.pop().expect("power probe");
-    for _ in 0..2 {
-        let mut host = PluginHost::new()?;
-        // SAFETY: Only the test plugin and the DLL built from this workspace are loaded.
-        unsafe { host.load(spec.clone(), None) }?;
-        for generation in 0..3 {
-            if generation > 0 {
-                // SAFETY: The successor uses the same test script and distribution DLL.
-                let previous = unsafe { host.reload(spec.clone(), None) }?;
-                assert_eq!(previous, UnloadResult::Exited);
-            }
-            let handle = host.generation("power-probe").unwrap().handle;
-            expect_activity(&host, format!("ready-{handle}"));
-            assert!(!mapped(&dll)?, "a retired generation still holds the DLL");
-            assert!(host.send(
-                "power-probe",
-                PluginEvent::Custom {
-                    name: "start-probe".into(),
-                    payload: None
-                }
-            ));
-            expect_activity(&host, format!("watching-{handle}"));
-            assert!(mapped(&dll)?, "the running plugin must hold this exact DLL");
-        }
-        assert_eq!(host.unload("power-probe"), UnloadResult::Exited);
-        assert!(!mapped(&dll)?, "unload retained the DLL");
-    }
-    Ok(())
+        2,
+    )
 }

@@ -34,13 +34,12 @@ local track=model.track()
 local function advance(ms,n,phase)
   local r=row(100,{{0,59,n},{60,99,5}},phase)
   track({r},ms,1)
-  local seen,active,split=seg.project(r,100)
+  local _,active,split=seg.project(r,100)
   assert(split[60] and not active[85] and not active[4])
-  return active[30],r
+  return active[30]
 end
 assert(not advance(10,10))
-local active,r=advance(1010,20)
-assert(active)
+assert(advance(1010,20))
 assert(advance(2010,20))
 assert(not advance(4010,20))
 assert(not advance(5010,21,2))

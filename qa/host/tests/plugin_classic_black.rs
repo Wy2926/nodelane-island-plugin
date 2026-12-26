@@ -1,29 +1,20 @@
 #[allow(dead_code)]
-#[path = "common/files.rs"]
-mod files;
+#[path = "common/theme.rs"]
+mod theme;
 
 use island_core::{
     activity::Presentation,
     prefs::{Number, PreviewResponse, SettingType},
-    stage::Input,
     theme::Theme,
     view::{CanvasOp, Color, DecodedImage, Rect, Size, TextStyle, View},
 };
-use island_script::{PluginRouter, RuntimePaths, Supervisor, discover};
+use island_script::discover;
 use island_win::preferences::{Apartment, PreviewRenderer};
-use std::{
-    error::Error,
-    fs,
-    sync::{Arc, mpsc},
-    time::Duration,
-};
+use std::{error::Error, fs, sync::Arc};
 
 #[test]
 fn classic_black_only_fades_the_background_and_withdraws_on_unload() -> Result<(), Box<dyn Error>> {
-    let root = files::Files::with_plugins("Island classic black");
-    let plugins = root.dir.join("plugins");
-    let file = plugins.join("classic-black.lua");
-    fs::copy("../../plugins/classic-black/init.lua", &file)?;
+    let (root, file) = theme::install("classic-black");
     let [spec] = discover(&root.dir)?.plugins.try_into().unwrap();
     assert_eq!(spec.id, "classic-black");
     assert_eq!(spec.schema.iter().len(), 1);
@@ -36,21 +27,7 @@ fn classic_black_only_fades_the_background_and_withdraws_on_unload() -> Result<(
     );
     assert_eq!(spec.settings["transparency"].as_integer(), Some(0));
 
-    let paths = RuntimePaths {
-        config_dir: root.dir.clone(),
-        development: Some(plugins),
-        state_dir: root.dir.join("state"),
-        shadow_root: root.dir.join("shadow"),
-    };
-    let (tx, rx) = mpsc::channel();
-    // SAFETY: 仅在隔离目录加载本仓库的主题，不启动桌面取样。
-    let host = unsafe {
-        Supervisor::start(paths, PluginRouter::default(), move |input| match input {
-            Input::Theme(theme) => tx.send(theme).is_ok(),
-            _ => true,
-        })
-    }?;
-    let next = || rx.recv_timeout(Duration::from_secs(8)).unwrap();
+    let (host, next) = theme::start(&root);
     let zero = next().unwrap();
     let [half, full, reset, resumed] = [50, 100, 0, 50].map(|value| {
         fs::write(

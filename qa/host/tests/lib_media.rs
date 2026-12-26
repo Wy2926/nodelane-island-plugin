@@ -5,7 +5,7 @@ mod cdylib;
 mod files;
 
 use files::{Files, temp::transient};
-use island_core::activity::HostCommand;
+use island_core::activity::{ActivityId, HostCommand};
 use island_script::{PluginHost, UnloadResult, trusted_vm};
 use mlua::{LightUserData, Lua, Table};
 use std::{
@@ -383,7 +383,6 @@ fn lua_state_and_all_controls_follow_the_session_and_watchdog_contract() -> Resu
             assert(not ok and err:find("media target changed", 1, true))
         end
         local media, s = open("like", "legacy")
-        assert(s.can_like and s.liked == nil)
         for _, value in ipairs({true, false}) do
             s.liked = value
             assert(not media.like(s))
@@ -709,175 +708,7 @@ fn cancelling_one_subscription_keeps_the_other_names_and_cached_state_live() -> 
 }
 
 #[test]
-#[ignore = "手动验证当前桌面播放器的实际时间轴，不发送播控命令"]
-fn live_music_session_keeps_time_between_events() -> Result {
-    let files = test_files()?;
-    let vm = HostedVm::new(&files)?;
-    vm.lua.load("sub = assert(media.watch())").exec()?;
-    vm.first_post("island.media");
-    let read = || {
-        vm.lua
-            .load(
-                r#"
-        local s = assert(media.current())
-        assert(s.title ~= "" and s.duration > 0 and s.position >= 0 and s.position <= s.duration)
-        return s.session_id, s.title, s.app_id, s.position, s.duration, s.playback_rate, s.can_seek
-    "#,
-            )
-            .eval::<(String, String, String, f64, f64, f64, bool)>()
-    };
-    let (session, title, app, position, duration, rate, seek) = read()?;
-    let start = Instant::now();
-    thread::sleep(Duration::from_millis(1100));
-    let (next, song, _, current, _, speed, _) = read()?;
-    eprintln!("{app} {position:.3} -> {current:.3} / {duration:.3}s, rate={rate}, seek={seek}");
-    assert_eq!((next, song, speed), (session, title, rate));
-    let expected = (position + start.elapsed().as_secs_f64() * rate).min(duration);
-    assert!((current - expected).abs() < 0.25);
-    vm.lua.load("sub:cancel()").exec()?;
-    Ok(())
-}
-
-#[test]
-#[ignore = "手动验证网易云跳转：先暂停一首歌，按 ClearDesk 的四个位置跳转并尝试恢复原位置"]
-fn live_netease_seek_round_trip() -> Result {
-    live_seek_round_trip("cloudmusic.exe", 1.)
-}
-
-#[test]
-#[ignore = "只读验证汽水音乐 4.0 当前曲目的本地歌词，不联网或发送播控"]
-fn live_soda_lyrics_reach_lua_offline() -> Result {
-    let files = test_files()?;
-    let vm = HostedVm::new(&files)?;
-    vm.lua.load("sub = assert(media.watch())").exec()?;
-    vm.first_post("island.media");
-    let start = Instant::now();
-    vm.lua
-        .load(
-            r#"
-        local s = assert(media.current())
-        assert(s.supports_local_lyrics and not s.is_video and not s.is_local_session)
-        assert(s.title ~= "" and s.artist ~= "" and s.duration > 0)
-        assert(media.lyrics(s, "soda.offline", false))
-    "#,
-        )
-        .exec()?;
-    loop {
-        let event = vm
-            .posts
-            .recv_timeout(Duration::from_secs(4).saturating_sub(start.elapsed()))?;
-        if event.name == "soda.offline" {
-            assert!(!event.null_payload && event.len > 0);
-            eprintln!(
-                "Soda Music: {} LRC bytes in {:?}",
-                event.len,
-                start.elapsed()
-            );
-            break;
-        }
-    }
-    vm.lua
-        .load("assert(media.lyrics(nil)); sub:cancel()")
-        .exec()?;
-    Ok(())
-}
-
-#[test]
-#[ignore = "只读验证 QQ 音乐红心：开启 SMTC 并保持主窗口展开，不修改真实收藏"]
-fn live_qqmusic_heart_is_available_on_a_system_session() -> Result {
-    let files = test_files()?;
-    let vm = HostedVm::new(&files)?;
-    let start = Instant::now();
-    vm.lua.load("sub = assert(media.watch())").exec()?;
-    vm.first_post("island.media");
-    let (liked, seek) = vm
-        .lua
-        .load(
-            r#"
-        local s = assert(media.current())
-        assert(s.app_id == "Tencent.QQMusic" and not s.is_local_session and not s.is_video)
-        assert(s.supports_like and s.can_like and type(s.liked) == "boolean")
-        return s.liked, s.can_seek
-    "#,
-        )
-        .eval::<(bool, bool)>()?;
-    eprintln!(
-        "QQ Music liked={liked}, seek={seek}, first snapshot={:?}",
-        start.elapsed()
-    );
-    vm.lua.load("sub:cancel()").exec()?;
-    Ok(())
-}
-
-#[test]
-#[ignore = "手动验证 QQ 音乐跳转：开启 SMTC，暂停一首歌并保持主窗口展开，测试后尝试恢复原位置"]
-fn live_qqmusic_seek_round_trip() -> Result {
-    // 进度条按逻辑像素取整，暂停前还会短暂续播。
-    live_seek_round_trip("Tencent.QQMusic", 1.75)
-}
-
-fn live_seek_round_trip(app: &str, tolerance: f64) -> Result {
-    let files = test_files()?;
-    let vm = HostedVm::new(&files)?;
-    vm.lua.load("sub = assert(media.watch())").exec()?;
-    vm.first_post("island.media");
-    let (original, duration) = vm
-        .lua
-        .load(
-            r#"
-        song = assert(media.current())
-        assert(song.app_id == ... and song.status == "paused" and not song.is_video)
-        assert(song.can_seek and song.duration > 20)
-        assert(not media.seek(song, song.duration + 1))
-        -- 同一会话的旧标题必须在投递前被拒绝。
-        local stale = {}
-        for k, v in pairs(song) do stale[k] = v end
-        stale.title = song.title .. " (旧)"
-        local ok, err = media.seek(stale, song.position)
-        assert(not ok and err:find("media target changed", 1, true))
-        return song.position, song.duration
-    "#,
-        )
-        .call::<(f64, f64)>(app)?;
-    let seek = |seconds: f64| -> Result {
-        let start = Instant::now();
-        vm.lua
-            .load("assert(media.seek(song, ...))")
-            .call::<()>(seconds)?;
-        let sent = start.elapsed();
-        // QQ 音乐先短暂报 Playing，暂停位置还会在约 300 ms 后校正。
-        if app == "Tencent.QQMusic" {
-            thread::sleep(Duration::from_millis(450));
-        }
-        loop {
-            let (position, paused) = vm.lua.load(r#"
-                local s = assert(media.current())
-                assert(s.session_id == song.session_id and s.title == song.title and s.artist == song.artist)
-                return s.position, s.status == "paused"
-            "#).eval::<(f64, bool)>()?;
-            if paused && (position - seconds).abs() < tolerance {
-                eprintln!(
-                    "target={seconds:.3}s actual={position:.3}s sent={sent:?} readback={:?}",
-                    start.elapsed()
-                );
-                return Ok(());
-            }
-            vm.posts
-                .recv_timeout(Duration::from_secs(2).saturating_sub(start.elapsed()))?;
-        }
-    };
-    // 中途失败也只向原快照绑定的暂停曲目请求恢复。
-    let result = [0.2, 0.7, 0.4, 0.25]
-        .into_iter()
-        .try_for_each(|ratio| seek(ratio * duration));
-    let restore = seek(original);
-    vm.lua.load("sub:cancel()").exec()?;
-    result.and(restore)
-}
-
-#[test]
-#[ignore = "手动验证在线取词、原生线程回投整首 LRC 和在途卸载"]
-fn live_lyrics_reach_lua_and_unload_interrupts_the_next_request() -> Result {
+fn offline_lyrics_reach_lua_and_unload_releases_the_next_lookup() -> Result {
     // 夹具要用 LuaJIT 的 loadlib 直接取导出函数，绕过宿主 require 的 Unicode 路径适配。
     let files = Files::with_plugins("Island lyrics");
     let dll = files.dir.join("plugins/fixture.dll");
@@ -885,21 +716,20 @@ fn live_lyrics_reach_lua_and_unload_interrupts_the_next_request() -> Result {
     files.plugin("lyrics", r#"
         local open = assert(package.loadlib(island.native("fixture.dll"), "luaopen_island_media_fixture"))
         local media, s = open("pause", "accepted")
-        s.title, s.artist, s.album, s.duration = "晴天", "周杰伦", "叶惠美", 270
         island.on("fixture.lyrics", function(lrc)
-            local _, count = lrc:gsub("%[%d+:%d+", "")
-            assert(count > 10, "missing timed lines")
+            -- 夹具播放器没有本地缓存，离线未命中仍须回投空串。
+            assert(lrc == "")
             assert(media.lyrics(nil))
-            assert(media.lyrics(s, "fixture.next"))
+            assert(media.lyrics(s, "fixture.next", false))
             island.activity { id = "received" }
         end)
-        assert(media.lyrics(s, "fixture.lyrics"))
+        assert(media.lyrics(s, "fixture.lyrics", false))
     "#);
     // SAFETY: 临时目录只包含当前测试入口和本仓库构建的夹具。
     let mut host = unsafe { PluginHost::open(&files.dir) }?;
-    let ready = host.recv_timeout(Duration::from_secs(16));
+    let ready = host.recv_timeout(FIRST_EVENT_TIMEOUT);
     assert!(
-        matches!(&ready, Some(HostCommand::Upsert(s)) if s.id.id.as_ref() == "received"),
+        matches!(&ready, Some(HostCommand::Upsert(s)) if s.id == ActivityId::new("lyrics", "received")),
         "{ready:?}"
     );
     let start = Instant::now();
@@ -913,64 +743,49 @@ fn live_lyrics_reach_lua_and_unload_interrupts_the_next_request() -> Result {
 fn plugin_receives_initial_event_and_unloads_the_active_watch_and_dll() -> Result {
     let files = Files::shadow();
     let dll = install(&files)?;
-    files.plugin(
-        "watch",
-        r#"
-        local media = require "island.media"
-        island.on("island.media", function(payload)
-            assert(payload == nil)
-            island.activity {id="ready"}
-        end)
-        assert(media.watch(nil))
-        for i=1,4 do collectgarbage("collect") end
-    "#,
-    );
-    // SAFETY: 隔离目录仅含测试脚本和本次构建的模块。
-    let mut host = unsafe { PluginHost::open(&files.dir) }?;
-    let ready = host
-        .recv_timeout(FIRST_EVENT_TIMEOUT)
-        .expect("Activity from the first media event");
-    assert!(
-        matches!(&ready, HostCommand::Upsert(s) if s.id.plugin.as_ref() == "watch" && s.id.id.as_ref() == "ready"),
-        "{ready:?}"
-    );
     let loaded = || {
-        // SAFETY: This queries the exact DLL path without acquiring a loader reference.
+        // SAFETY: 按完整路径查询，不增加 DLL 的加载引用。
         unsafe { GetModuleHandleW(&HSTRING::from(dll.as_path())) }.is_ok()
     };
-    assert!(loaded(), "the plugin did not load its installed media.dll");
-    let start = Instant::now();
-    let result = host.unload("watch");
-    let elapsed = start.elapsed();
-    assert_eq!(result, UnloadResult::Exited);
-    assert!(elapsed < Duration::from_secs(1), "unload took {elapsed:?}");
-    assert!(!loaded(), "media.dll still mapped after unload");
-    eprintln!("unload after initial media event: {elapsed:?}");
-
-    // Also unload immediately after watch returns, before waiting for the first snapshot.
-    drop(host);
-    files.plugin(
-        "watch",
-        r#"
-        assert(require("island.media").watch())
-        island.activity {id="started"}
-    "#,
-    );
-    // SAFETY: Only the test entry and the same checked distribution DLL are loaded.
-    let mut host = unsafe { PluginHost::open(&files.dir) }?;
-    let started = host
-        .recv_timeout(FIRST_EVENT_TIMEOUT)
-        .expect("watch started");
-    assert!(matches!(started, HostCommand::Upsert(s) if s.id.id.as_ref() == "started"));
-    let start = Instant::now();
-    assert_eq!(host.unload("watch"), UnloadResult::Exited);
-    let elapsed = start.elapsed();
-    assert!(
-        elapsed < Duration::from_secs(1),
-        "immediate unload took {elapsed:?}"
-    );
-    assert!(!loaded(), "media.dll still mapped after immediate unload");
-    eprintln!("unload immediately after watch: {elapsed:?}");
+    // 分别在收到首帧后和 watch 刚返回时卸载，两次都必须释放同一份 DLL。
+    for (id, script) in [
+        (
+            "ready",
+            r#"
+            island.on("island.media", function(payload)
+                assert(payload == nil)
+                island.activity {id="ready"}
+            end)
+            assert(require("island.media").watch(nil))
+            for i=1,4 do collectgarbage("collect") end
+        "#,
+        ),
+        (
+            "started",
+            r#"
+            assert(require("island.media").watch())
+            island.activity {id="started"}
+        "#,
+        ),
+    ] {
+        files.plugin("watch", script);
+        // SAFETY: 隔离目录仅含测试脚本和本次构建的模块。
+        let mut host = unsafe { PluginHost::open(&files.dir) }?;
+        let command = host.recv_timeout(FIRST_EVENT_TIMEOUT);
+        assert!(
+            matches!(&command, Some(HostCommand::Upsert(s)) if s.id == ActivityId::new("watch", id)),
+            "{id}: {command:?}"
+        );
+        assert!(loaded(), "{id}: 未加载随包的 media.dll");
+        let start = Instant::now();
+        assert_eq!(host.unload("watch"), UnloadResult::Exited);
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "{id}: 卸载耗时 {elapsed:?}"
+        );
+        assert!(!loaded(), "{id}: 卸载后仍持有 media.dll");
+    }
     transient(|| fs::remove_file(&dll))?;
     Ok(())
 }

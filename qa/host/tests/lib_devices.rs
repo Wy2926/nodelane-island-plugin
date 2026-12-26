@@ -1,54 +1,21 @@
 //! Exercise the distributed island.devices DLL through LuaJIT and the headless PluginHost.
-#[path = "common/cdylib.rs"]
-mod cdylib;
-#[path = "common/files.rs"]
-mod files;
+#[allow(dead_code)]
+#[path = "common/watch.rs"]
+mod watch;
 
-use files::{Files, temp::transient};
-use island_core::activity::HostCommand;
-use island_script::{PluginHost, UnloadResult, trusted_vm};
-use mlua::{LightUserData, Lua, Table};
+use mlua::Lua;
 use std::{
     ffi::{CStr, c_char, c_int},
-    fs,
-    os::windows::fs::OpenOptionsExt,
-    path::{Path, PathBuf},
     sync::{
-        LazyLock, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
-    thread::{self, ThreadId},
+    thread,
     time::{Duration, Instant},
 };
-use windows::{Win32::System::LibraryLoader::GetModuleHandleW, core::HSTRING};
+use watch::{API, Files, Result, busy_pairs, mock_vm, module_files, vm};
 
-type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
-
-fn install_dll(root: &Path) -> Result<PathBuf> {
-    static DLL: LazyLock<PathBuf> =
-        LazyLock::new(|| cdylib::build(&["devices"], false).join("island_devices.dll"));
-    let dir = root.join("plugins/island");
-    fs::create_dir_all(&dir)?;
-    let dll = dir.join("devices.dll");
-    fs::copy(&*DLL, &dll)?;
-    Ok(dll)
-}
-
-fn module_files() -> Result<Files> {
-    let files = Files::in_temp("Island devices")?;
-    install_dll(&files.dir)?;
-    Ok(files)
-}
-
-fn vm(files: &Files) -> mlua::Result<Lua> {
-    // SAFETY: Only the workspace DLL and the trusted Lua chunks in this test enter the VM.
-    let lua = unsafe { trusted_vm() };
-    let package = lua.globals().get::<Table>("package")?;
-    package.set("path", "")?;
-    package.set("cpath", files.dir.join("plugins/?.dll").to_str().unwrap())?;
-    Ok(lua)
-}
+const MODULE: &str = "devices";
 
 const CHECK_ROWS: &str = r#"
     local kinds = {
@@ -116,33 +83,13 @@ fn standalone_lists_devices_and_polls_without_a_native_api() -> Result {
     Ok(())
 }
 
-// Nullable callback slots let each ABI test remove exactly one field from the island.h table.
-#[repr(C)]
-struct Api {
-    abi_version: u32,
-    size: u32,
-    post: Option<unsafe extern "C" fn(u64, *const c_char, *const c_char, usize) -> c_int>,
-    log: Option<extern "C" fn(u64, c_int, *const c_char)>,
-    busy_begin: Option<extern "C" fn(u64)>,
-    busy_end: Option<extern "C" fn(u64)>,
-}
-
 const PLUGIN: u64 = (1 << 32) + 7;
 const OWNER: u64 = PLUGIN + 1;
 const SURVIVOR: u64 = PLUGIN + 2;
 const MULTI: u64 = PLUGIN + 3;
 const BATTERY: u64 = PLUGIN + 4;
-const API: Api = Api {
-    abi_version: 2,
-    size: size_of::<Api>() as u32,
-    post: Some(post),
-    log: Some(log),
-    busy_begin: Some(busy_begin),
-    busy_end: Some(busy_end),
-};
 
 static BAD_POST: AtomicBool = AtomicBool::new(false);
-static BUSY: Mutex<Vec<(ThreadId, u64, i32)>> = Mutex::new(Vec::new());
 
 fn event_names(plugin: u64) -> &'static [&'static CStr] {
     match plugin {
@@ -170,85 +117,9 @@ unsafe extern "C" fn post(
         -1
     }
 }
-extern "C" fn log(_: u64, _: c_int, _: *const c_char) {}
-extern "C" fn busy_begin(plugin: u64) {
-    BUSY.lock()
-        .unwrap()
-        .push((thread::current().id(), plugin, 1));
-}
-extern "C" fn busy_end(plugin: u64) {
-    BUSY.lock()
-        .unwrap()
-        .push((thread::current().id(), plugin, -1));
-}
-
-fn busy_pairs(plugin: u64, operation: &str) -> usize {
-    let caller = thread::current().id();
-    let calls: Vec<_> = BUSY
-        .lock()
-        .unwrap()
-        .extract_if(.., |(id, handle, _)| *id == caller || *handle == plugin)
-        .collect();
-    let pairs = calls.len() / 2;
-    let mut depth = 0;
-    for (thread, handle, delta) in calls {
-        assert_eq!(thread, caller, "{operation}: plugin thread");
-        assert_eq!(handle, plugin, "{operation}: plugin handle");
-        depth += delta;
-        assert!(depth >= 0, "{operation}: busy_end before busy_begin");
-    }
-    assert_eq!(depth, 0, "{operation}: unmatched busy_begin");
-    pairs
-}
-
-fn mock_host(lua: &Lua, api: &'static Api, plugin: u64) -> mlua::Result<()> {
-    let island = lua.create_table()?;
-    island.set(
-        "native_api",
-        lua.create_function(move |_, ()| {
-            Ok(LightUserData(std::ptr::from_ref(api).cast_mut().cast()))
-        })?,
-    )?;
-    island.set(
-        "native_handle",
-        lua.create_function(move |_, ()| Ok(plugin))?,
-    )?;
-    lua.globals().set("island", island)
-}
 
 #[test]
 fn require_rejects_incompatible_abi_tables_and_invalid_handles() -> Result {
-    const INVALID: &[(&str, Api)] = &[
-        (
-            "short ABI 2 table",
-            Api {
-                size: API.size - 1,
-                ..API
-            },
-        ),
-        (
-            "ABI 1 with a full table",
-            Api {
-                abi_version: 1,
-                ..API
-            },
-        ),
-        ("no post", Api { post: None, ..API }),
-        (
-            "no busy_begin",
-            Api {
-                busy_begin: None,
-                ..API
-            },
-        ),
-        (
-            "no busy_end",
-            Api {
-                busy_end: None,
-                ..API
-            },
-        ),
-    ];
     let files = module_files()?;
     let rejects = |lua: &Lua, case: &str| {
         let err = lua.load("require 'island.devices'").exec().expect_err(case);
@@ -258,24 +129,12 @@ fn require_rejects_incompatible_abi_tables_and_invalid_handles() -> Result {
         );
     };
     // A failed require leaves a sentinel in package.loaded. Give each case a fresh VM.
-    for (case, api) in INVALID {
-        let lua = vm(&files)?;
-        mock_host(&lua, api, PLUGIN)?;
+    for (case, api) in watch::INVALID_API.iter().chain([&watch::NO_POST]) {
+        let lua = mock_vm(&files, api, PLUGIN)?;
         rejects(&lua, case);
     }
-    for handle in [
-        "nil",
-        "false",
-        "'7'",
-        "0",
-        "-1",
-        "1.5",
-        "0/0",
-        "math.huge",
-        "2^64",
-    ] {
-        let lua = vm(&files)?;
-        mock_host(&lua, &API, PLUGIN)?;
+    for handle in watch::INVALID_HANDLES.into_iter().chain(["0"]) {
+        let lua = mock_vm(&files, &API, PLUGIN)?;
         lua.load(format!(
             "island.native_handle = function() return {handle} end"
         ))
@@ -329,8 +188,7 @@ fn wait_for_cached_list(lua: &Lua, plugin: u64) -> Result {
 #[test]
 fn watch_survives_collection_until_cancel_and_balances_watchdog_calls() -> Result {
     let files = module_files()?;
-    let lua = vm(&files)?;
-    mock_host(&lua, &API, PLUGIN)?;
+    let lua = mock_vm(&files, &API, PLUGIN)?;
     lua.load(CHECK_ROWS).exec()?;
     lua.load(
         r#"
@@ -419,8 +277,7 @@ fn watch_survives_collection_until_cancel_and_balances_watchdog_calls() -> Resul
 #[test]
 fn cold_battery_refresh_and_receipts_never_wait_for_enumeration() -> Result {
     let files = module_files()?;
-    let lua = vm(&files)?;
-    mock_host(&lua, &API, BATTERY)?;
+    let lua = mock_vm(&files, &API, BATTERY)?;
     lua.load(CHECK_ROWS).exec()?;
     lua.load("devices = require 'island.devices'").exec()?;
     // 不创建 watch，趁第一轮枚举未完成再次请求并读取缓存；不能走同步枚举或看门狗豁免。
@@ -437,8 +294,7 @@ fn cold_battery_refresh_and_receipts_never_wait_for_enumeration() -> Result {
 }
 
 fn watching_vm(files: &Files, plugin: u64) -> Result<Lua> {
-    let lua = vm(files)?;
-    mock_host(&lua, &API, plugin)?;
+    let lua = mock_vm(files, &API, plugin)?;
     lua.globals()
         .set("event", event_names(plugin)[0].to_str()?)?;
     lua.load(CHECK_ROWS).exec()?;
@@ -567,21 +423,13 @@ fn two_vms_sharing_one_dll_keep_independent_device_watches() -> Result {
         !BAD_POST.load(Ordering::Relaxed),
         "invalid device notification"
     );
-    remove_unlocked_dll(&files.dir.join("plugins/island/devices.dll"))?;
+    watch::remove_unlocked_dll(&files.dir.join("plugins/island/devices.dll"))?;
     Ok(())
-}
-
-fn remove_unlocked_dll(dll: &Path) -> std::io::Result<()> {
-    transient(|| fs::File::options().write(true).share_mode(0).open(dll))?;
-    transient(|| fs::remove_file(dll))
 }
 
 #[test]
 fn plugin_host_unloads_an_active_watch_and_releases_the_dll() -> Result {
-    let files = Files::shadow();
-    let dll = install_dll(&files.dir)?;
-    let path = HSTRING::from(dll.canonicalize()?.as_path());
-    files.plugin(
+    watch::check_unload(
         "devices-test",
         r#"
         local devices = require "island.devices"
@@ -597,26 +445,7 @@ fn plugin_host_unloads_an_active_watch_and_releases_the_dll() -> Result {
         end)
         assert(devices.list(true))
     "#,
-    );
-    // SAFETY: This fixture contains only the test Plugin and the freshly compiled workspace DLL.
-    let mut host = unsafe { PluginHost::open(&files.dir) }?;
-    let output = host.recv_timeout(Duration::from_secs(15));
-    // SAFETY: This checks the exact DLL path without acquiring another loader reference.
-    let loaded = unsafe { GetModuleHandleW(&path) };
-    let start = Instant::now();
-    let unload = host.unload("devices-test");
-    let elapsed = start.elapsed();
-    assert!(
-        matches!(&output, Some(HostCommand::Upsert(s))
-        if s.id.plugin.as_ref() == "devices-test" && s.id.id.as_ref() == "watch-ready"),
-        "expected watch-ready Activity, got {output:?}"
-    );
-    loaded?;
-    assert_eq!(unload, UnloadResult::Exited);
-    assert!(
-        elapsed < Duration::from_millis(500),
-        "unloading devices-test took {elapsed:?}"
-    );
-    remove_unlocked_dll(&dll)?;
-    Ok(())
+        "watch-ready",
+        Duration::from_secs(15),
+    )
 }

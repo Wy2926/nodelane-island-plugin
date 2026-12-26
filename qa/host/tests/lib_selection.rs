@@ -7,19 +7,13 @@ mod support;
 
 use island_core::activity::HostCommand;
 use island_script::UnloadResult;
-use std::fs;
 use support::{Fixture, next};
 
 #[test]
 fn watch_cancels_and_restarts_before_unload() {
     let fixture = Fixture::new();
-    let module = fixture.dir.join("plugins/island");
-    fs::create_dir(&module).unwrap();
-    fs::copy(
-        cdylib::build(&["selection"], false).join("island_selection.dll"),
-        module.join("selection.dll"),
-    )
-    .unwrap();
+    let modules = ["selection"];
+    fixture.install_modules(&cdylib::build(&modules, false), &modules);
     fixture.plugin(
         "selection",
         r#"

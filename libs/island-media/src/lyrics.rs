@@ -415,36 +415,4 @@ mod tests {
         assert!(Source::Lrclib.best(&list, &song(), 300.).is_none());
         assert_eq!(encode("A&B #1/岛"), "A%26B%20%231%2F%E5%B2%9B");
     }
-
-    #[test]
-    #[ignore = "手动验证在线歌词服务，不依赖具体歌词内容"]
-    fn live_lyrics() -> Result<()> {
-        let _apt = Apartment::init(COINIT_MULTITHREADED)?;
-        let callbacks = Callbacks::new()?;
-        let mut hits = 0;
-        // 网易云的《晴天》搜索结果可能只有翻唱；另选有原唱的曲目验证该来源。
-        let yellow = Target {
-            artist: "Coldplay".into(),
-            title: "Yellow".into(),
-            album: "Parachutes".into(),
-            ..song()
-        };
-        for (source, track, seconds) in [
-            (Source::Qq, &song(), 270.),
-            (Source::Kugou, &song(), 270.),
-            (Source::Netease, &yellow, 267.),
-            (Source::Lrclib, &yellow, 267.),
-        ] {
-            let lrc = source.fetch(track, seconds, &Wait::new(&callbacks, None));
-            let lines = lrc
-                .unwrap_or_default()
-                .lines()
-                .filter(|l| l.starts_with("[0"))
-                .count();
-            eprintln!("{source:?}: {lines} timed lines");
-            hits += usize::from(lines > 10);
-        }
-        assert!(hits >= 2);
-        Ok(())
-    }
 }

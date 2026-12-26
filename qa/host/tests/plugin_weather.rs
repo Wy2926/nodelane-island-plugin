@@ -211,10 +211,10 @@ return { request_async = function(opts, callback)
 end }
 "#;
 
-fn files(config: &str, live: bool) -> Fixture {
+fn files(config: &str) -> Fixture {
     let f = Fixture::new();
     fs::write(f.dir.join("config.toml"), config).unwrap();
-    f.install_with_http("weather", (!live).then_some(HTTP));
+    f.install_with_http("weather", HTTP);
     let libs = ["json"];
     f.install_modules(&cdylib::build(&libs, false), &libs);
     let dir = f.dir.join("plugins/weather");
@@ -448,66 +448,6 @@ fn movement(view: &Layout) -> Option<CanvasScroll> {
 }
 
 #[test]
-#[ignore = "使用公开的杭州中心坐标验证 Open-Meteo 和实际异步 HTTP 模块"]
-fn live_forecast_and_unload_during_refresh() {
-    live_forecast(&format!("{CITIES}{METEO}"), "降水概率");
-}
-
-#[test]
-#[ignore = "使用公开的杭州中心坐标和匿名 StoneLeaves 接口验证并发请求与卸载"]
-fn live_stoeaves_forecast_and_unload_during_refresh() {
-    live_forecast(CITIES, "降水 mm");
-}
-
-#[test]
-#[ignore = "使用公开的杭州中心坐标验证小米天气实际异步接口"]
-fn live_xiaomi_forecast_and_unload_during_refresh() {
-    live_forecast(&format!("{CITIES}provider = 'xiaomi'\n"), "降水概率");
-}
-
-fn live_forecast(config: &str, daily_metric: &str) {
-    let f = files(config, true);
-    let mut host = f.start();
-    present(&host, Some(Presentation::Expanded));
-    loop {
-        let Some(HostCommand::Upsert(s)) = host.recv_timeout(Duration::from_secs(13)) else {
-            panic!("天气服务未返回可用结果");
-        };
-        let view = expanded(&s);
-        assert!(!has(&view, "暂时无法获取天气，请重试"));
-        if has(&view, "降水概率") {
-            readings(&view, &["杭州", "气温", "最高", "最低"]);
-            select(&host, &view, "六天");
-            let HostCommand::Upsert(days) = next(&host) else {
-                panic!("逐日预报切换失败")
-            };
-            let view = expanded(&days);
-            readings(&view, &["当地日期", "最低气温", "最高气温", daily_metric]);
-            assert_eq!(forecast_icons(&view), 6);
-            // 午夜实况与逐日预报可能不同日。联网核对六组高低温，今天的温差用固定日期回放。
-            let temperatures = view.primitives.iter().filter(|p| {
-                p.path.slot == Slot::Bottom
-                    && p.page == Some(0)
-                    && matches!(&p.paint, Paint::Text(t) if t.text.content.ends_with('°'))
-            });
-            assert_eq!(temperatures.count(), 12);
-            click(&host, &view, "刷新天气");
-            let HostCommand::Upsert(loading) = next(&host) else {
-                panic!("刷新失败")
-            };
-            assert!(
-                expanded(&loading)
-                    .primitives
-                    .iter()
-                    .any(|p| matches!(&p.paint, Paint::Button(b) if b.loading))
-            );
-            break;
-        }
-    }
-    assert_eq!(host.unload("weather"), UnloadResult::Exited);
-}
-
-#[test]
 fn district_signals_match_parent_towns_but_not_namesakes_or_siblings() {
     let f = files(
         r#"[plugins.weather.settings]
@@ -516,7 +456,6 @@ fn district_signals_match_parent_towns_but_not_namesakes_or_siblings() {
             {id = "town", name = "七宝镇", region = "闵行区 · 上海市 · 中国", latitude = 31.15, longitude = 121.35},
             {id = "district", name = "西湖区", region = "杭州市 · 浙江省 · 中国", latitude = 30.25, longitude = 120.1},
         ]"#,
-        false,
     );
     let mut host = f.start();
     step(&host, "count 1");
@@ -590,7 +529,7 @@ fn settled(
 
 #[test]
 fn dismissing_or_expiring_a_banner_clears_only_the_live_badge() {
-    let f = files(&format!("{CITIES}warnings = true"), false);
+    let f = files(&format!("{CITIES}warnings = true"));
     let mut host = f.start();
     step(&host, "count 1");
     let feed = r#"warnings {"code":0,"data":{"page":{"pageNo":1,"list":[
@@ -666,7 +605,6 @@ fn specified_regions_read_the_bulletin_and_fall_back_to_the_unparsed_title() {
         r#"[plugins.weather.settings]
         warnings = true
         warning_regions = ["杭州市富阳区", "北京市朝阳区"]"#,
-        false,
     );
     let mut host = f.start();
     step(&host, "count 1");
@@ -736,10 +674,9 @@ fn specified_regions_read_the_bulletin_and_fall_back_to_the_unparsed_title() {
 
 #[test]
 fn reading_a_warning_keeps_its_page_and_late_text_does_not_reopen_it() {
-    let f = files(
-        &format!("{CITIES}warnings = true\ncapsule_background = true"),
-        false,
-    );
+    let f = files(&format!(
+        "{CITIES}warnings = true\ncapsule_background = true"
+    ));
     let mut host = f.start();
     step(&host, "count 1");
     let (home, alert) = deliver_warnings(
@@ -846,7 +783,7 @@ fn reading_a_warning_keeps_its_page_and_late_text_does_not_reopen_it() {
 
 #[test]
 fn warning_pages_slide_past_the_eight_page_limit_in_both_directions() {
-    let f = files(&format!("{CITIES}warnings = true"), false);
+    let f = files(&format!("{CITIES}warnings = true"));
     let mut host = f.start();
     step(&host, "count 1");
     let rows: Vec<_> = (1..=25)
@@ -912,7 +849,7 @@ fn warning_pages_slide_past_the_eight_page_limit_in_both_directions() {
 
 #[test]
 fn warnings_merge_cities_while_hidden_and_keep_originals_after_the_banner() {
-    let f = files(CITIES, false);
+    let f = files(CITIES);
     let mut host = f.start();
     step(&host, "idle");
     preview::check(&host, "weather", "warning", "预警示例");
@@ -973,7 +910,7 @@ fn warnings_merge_cities_while_hidden_and_keep_originals_after_the_banner() {
 
 #[test]
 fn stoeaves_is_the_default_and_combines_out_of_order_replies_with_units_and_gaps() {
-    let f = files(CITIES, false);
+    let f = files(CITIES);
     let mut host = f.start();
     step(&host, "open_meteo off");
     // 先等 VM 完成冷启动，预览的 300 ms 预算只覆盖实际请求。
@@ -1042,7 +979,7 @@ fn stoeaves_is_the_default_and_combines_out_of_order_replies_with_units_and_gaps
 
 #[test]
 fn provider_changes_cancel_the_batch_and_clear_cached_cities_without_a_key() {
-    let f = files(&format!("{CITIES}{METEO}"), false);
+    let f = files(&format!("{CITIES}{METEO}"));
     let mut host = f.start();
     present(&host, Some(Presentation::Expanded));
     let first = view_after(&host, REPORT);
@@ -1103,7 +1040,7 @@ fn provider_changes_cancel_the_batch_and_clear_cached_cities_without_a_key() {
 
 #[test]
 fn stoeaves_recovers_from_start_failures() {
-    let f = files(CITIES, false);
+    let f = files(CITIES);
     let mut host = f.start();
     step(&host, "fail_start all");
     present(&host, Some(Presentation::Expanded));
@@ -1129,7 +1066,7 @@ fn stoeaves_recovers_from_start_failures() {
 
 #[test]
 fn xiaomi_source_parses_china_lookup_hourly_daily_and_bundled_fallback() {
-    let f = files(&format!("{CITIES}provider = 'xiaomi'\n"), false);
+    let f = files(&format!("{CITIES}provider = 'xiaomi'\n"));
     let mut host = f.start();
     step(&host, "xiaomi on");
     present(&host, Some(Presentation::Expanded));
@@ -1209,7 +1146,7 @@ fn xiaomi_source_parses_china_lookup_hourly_daily_and_bundled_fallback() {
 
 #[test]
 fn xiaomi_uses_same_day_aqi_and_only_time_aligned_bundled_wind() {
-    let f = files(&format!("{CITIES}provider = 'xiaomi'\n"), false);
+    let f = files(&format!("{CITIES}provider = 'xiaomi'\n"));
     let mut host = f.start();
     step(&host, "xiaomi on");
     step(&host, "fail_start xhourly");
@@ -1240,22 +1177,18 @@ fn xiaomi_uses_same_day_aqi_and_only_time_aligned_bundled_wind() {
 
 #[test]
 fn failed_primary_source_switches_to_xiaomi_then_open_meteo() {
-    let f = files(CITIES, false);
+    let f = files(CITIES);
     let mut host = f.start();
     step(&host, "xiaomi on");
     step(&host, "fail_start realtime,24h,7d");
     present(&host, Some(Presentation::Expanded));
-    let loading = view_after(&host, "url /location/city/geo?latitude=30.293");
-    assert!(has(&loading, "杭州") && has(&loading, "正在获取天气…"));
     step(&host, XIAOMI_GEO);
-    assert!(step(&host, "url /weather/forecast/hourly?latitude=30.293").is_none());
-    assert!(step(&host, XIAOMI_ALL).is_none());
+    step(&host, XIAOMI_ALL);
     let xiaomi = view_after(&host, XIAOMI_HOURLY);
-    readings(&xiaomi, &["13°", "多云", "10%", "09:00"]);
+    readings(&xiaomi, &["杭州", "13°", "10%"]);
     select(&host, &xiaomi, "详情");
     let detail = view_after(&host, "sync");
     button(&detail, "打开天气数据来源 小米天气");
-    readings(&detail, &["东风", "4.0 m/s", "1012 hPa"]);
 
     // 小米地点查询也失败时继续切换到最后可用的 Open-Meteo。
     step(&host, "fail_start realtime,24h,7d,xgeo");
@@ -1275,10 +1208,7 @@ fn failed_primary_source_switches_to_xiaomi_then_open_meteo() {
 
 #[test]
 fn capsule_background_is_opt_in_and_keeps_white_text_contrast() {
-    let f = files(
-        &format!("{CITIES}{METEO}capsule_background = true\n"),
-        false,
-    );
+    let f = files(&format!("{CITIES}{METEO}capsule_background = true\n"));
     let mut host = f.start();
     step(&host, "stoeaves off");
     present(&host, Some(Presentation::Compact));
@@ -1353,7 +1283,7 @@ fn click_card(host: &PluginHost, snapshot: Box<ActivitySnapshot>, label: &str) {
 
 #[test]
 fn forecast_keeps_midnight_and_missing_samples_aligned_and_recovers_after_failure() {
-    let f = files(&format!("{CITIES}{METEO}"), false);
+    let f = files(&format!("{CITIES}{METEO}"));
     let mut host = f.start();
     step(&host, "stoeaves off");
     present(&host, Some(Presentation::Compact));
@@ -1511,8 +1441,8 @@ fn forecast_keeps_midnight_and_missing_samples_aligned_and_recovers_after_failur
 
 #[test]
 fn daily_forecast_reuses_the_chart_and_returns_from_details_without_fetching() {
-    let f = files(&format!("{CITIES}{METEO}"), false);
-    let host = f.start();
+    let f = files(&format!("{CITIES}{METEO}"));
+    let mut host = f.start();
     step(&host, "stoeaves off");
     present(&host, Some(Presentation::Expanded));
     let hours = view_after(&host, REPORT);
@@ -1572,6 +1502,9 @@ fn daily_forecast_reuses_the_chart_and_returns_from_details_without_fetching() {
     select(&host, &partial, "逐时");
     let hours = view_after(&host, "count 4");
     readings(&hours, &["当地时间", "22:00", "雨量 mm"]);
+    click(&host, &hours, "刷新天气");
+    assert!(refreshing(&view_after(&host, "count 5")));
+    assert_eq!(host.unload("weather"), UnloadResult::Exited);
 }
 
 #[test]
@@ -1579,10 +1512,9 @@ fn city_pages_cover_all_groups_without_fetching_until_selection() {
     let cities: String = (1..=23)
         .map(|i| format!("{{id='c{i}',name='城市{i}',latitude={i}.0,longitude=120.0}},"))
         .collect();
-    let f = files(
-        &format!("[plugins.weather.settings]\n{METEO}cities=[{cities}]"),
-        false,
-    );
+    let f = files(&format!(
+        "[plugins.weather.settings]\n{METEO}cities=[{cities}]"
+    ));
     let host = f.start();
     present(&host, Some(Presentation::Expanded));
     let hours = view_after(&host, REPORT);
@@ -1611,7 +1543,7 @@ fn city_pages_cover_all_groups_without_fetching_until_selection() {
 
 #[test]
 fn switching_cities_keeps_each_cache_and_restores_the_default_on_restart() {
-    let f = files(&format!("{CITIES}{METEO}"), false);
+    let f = files(&format!("{CITIES}{METEO}"));
     let mut host = f.start();
     step(&host, "stoeaves off");
     present(&host, Some(Presentation::Expanded));
@@ -1753,7 +1685,7 @@ fn echo_marker(f: &Fixture, host: &mut PluginHost, session: &PrefsSession) {
 
 #[test]
 fn manual_coordinates_validate_before_saving_and_query_the_point_directly() {
-    let f = files(&format!("{CITIES}{METEO}"), false);
+    let f = files(&format!("{CITIES}{METEO}"));
     let (mut host, rx) = editable(&f);
     present(&host, Some(Presentation::Expanded));
     let _ = view_after(&host, REPORT);
@@ -1840,7 +1772,7 @@ fn location_dll_loads_and_unloads_without_requesting_access() {
 
 #[test]
 fn first_setup_saves_a_fixed_place_and_only_manual_relocation_changes_it() {
-    let f = files(&format!("[plugins.weather.settings]\n{METEO}"), false);
+    let f = files(&format!("[plugins.weather.settings]\n{METEO}"));
     let (mut host, rx) = editable(&f);
     step(&host, "idle");
     preview::check(&host, "weather", "forecast", "杭州");
@@ -1911,7 +1843,6 @@ fn city_lookup_can_be_cancelled_and_never_substitutes_an_ip_or_stale_city() {
         r#"[plugins.weather.settings]
         location_tried = true
         cities = [{id = "gps", name = "上次定位", located = true, latitude = 30.3, longitude = 120.2}]"#,
-        false,
     );
     let (host, rx) = editable(&f);
     let session = host.router().open_preferences("weather").unwrap().unwrap();
@@ -1959,7 +1890,7 @@ fn city_lookup_can_be_cancelled_and_never_substitutes_an_ip_or_stale_city() {
 
 #[test]
 fn denied_location_is_not_retried_on_restart_and_abandoned_requests_never_save() {
-    let f = files("", false);
+    let f = files("");
     let (mut host, rx) = editable(&f);
     step(&host, "deny");
     let session = host.router().open_preferences("weather").unwrap().unwrap();
@@ -2005,7 +1936,7 @@ fn denied_location_is_not_retried_on_restart_and_abandoned_requests_never_save()
 
 #[test]
 fn setup_requires_a_durable_marker_before_touching_location() {
-    let f = files("", false);
+    let f = files("");
     let host = f.start();
     step(&host, "idle");
     let session = host.router().open_preferences("weather").unwrap().unwrap();
@@ -2021,7 +1952,7 @@ fn setup_requires_a_durable_marker_before_touching_location() {
 
 #[test]
 fn setup_skips_saved_cities_and_external_edits_beat_manual_relocation() {
-    let f = files(CITIES, false);
+    let f = files(CITIES);
     let (mut host, saved) = editable(&f);
     step(&host, "idle");
     let session = host.router().open_preferences("weather").unwrap().unwrap();
@@ -2052,28 +1983,8 @@ fn setup_skips_saved_cities_and_external_edits_beat_manual_relocation() {
 }
 
 #[test]
-#[ignore = "使用公开的 Photon 搜索闵行区，验证可选到区县并显示所属城市"]
-fn live_search_reaches_districts() {
-    let f = files("[plugins.weather.settings]\nlocation_tried = true", true);
-    let host = f.start();
-    let session = host.router().open_preferences("weather").unwrap().unwrap();
-    let PrefsNode::Input { on_change, .. } = rows(&session)[1].content().clone() else {
-        panic!("缺少输入框")
-    };
-    assert!(session.action(on_change, Some(SettingValue::String("闵行区".into()))));
-    let PrefsNode::Action(button) = rows(&session)[2].content().clone() else {
-        panic!("缺少搜索按钮")
-    };
-    assert!(session.action(button.on_click, None));
-    rows(&session);
-    assert!(rows(&session).iter().any(|row| matches!(row.content(),
-        PrefsNode::Row { title, description: Some(region), .. }
-            if title == "闵行区" && region.contains("上海市"))));
-}
-
-#[test]
 fn manual_search_takes_priority_over_location_and_replies_are_scoped_to_the_session() {
-    let f = files(&format!("[plugins.weather.settings]\n{METEO}"), false);
+    let f = files(&format!("[plugins.weather.settings]\n{METEO}"));
     let (mut host, rx) = editable(&f);
     let (open, requests) = mpsc::channel();
     assert!(

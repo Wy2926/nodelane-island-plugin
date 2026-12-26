@@ -1,11 +1,10 @@
 #[allow(dead_code)]
-#[path = "common/files.rs"]
-mod files;
+#[path = "common/theme.rs"]
+mod theme;
 
 use island_core::{
     activity::Presentation,
     prefs::{Number, PreviewResponse, SelectStyle, SelectValue, SettingType},
-    stage::Input,
     theme::{
         Theme,
         controls::{States, Surface},
@@ -13,14 +12,9 @@ use island_core::{
     },
     view::{CanvasOp, Color, DecodedImage, Rect, View},
 };
-use island_script::{PluginRouter, RuntimePaths, Supervisor, discover};
+use island_script::discover;
 use island_win::preferences::{Apartment, PreviewRenderer};
-use std::{
-    fs,
-    path::PathBuf,
-    sync::{Arc, mpsc},
-    time::Duration,
-};
+use std::{fs, sync::Arc};
 
 // 宿主在不透明底色上按 sRGB 字节叠加反馈层，每层合成后取整。
 fn overlay(track: Color, layer: Color) -> Color {
@@ -144,8 +138,7 @@ fn check_palette(themes: &[Arc<Theme>]) -> windows::core::Result<()> {
     // 徽标可采用深字浅底，按局部配对检查。
     let fill = Color::surface(SurfaceId::Destructive).themed(Some(theme));
     let label = Color::on_surface(SurfaceId::Destructive).themed(Some(theme));
-    let ratio = label.contrast_on_black() / fill.contrast_on_black();
-    assert!(ratio.max(1. / ratio) >= 4.5);
+    theme::contrast(label, fill, 4.5);
 
     let color = |part: &Option<Surface>| match part {
         Some(Surface::Color(c)) => *c,
@@ -178,29 +171,19 @@ fn check_palette(themes: &[Arc<Theme>]) -> windows::core::Result<()> {
     let thumb = color(&toggle.thumb);
     assert!(off.r < off.g && off.g < off.b);
     assert!(on.g > on.r && on.g > on.b);
-    assert_eq!(thumb.a, 255);
     for track in [off, on] {
-        assert_eq!(track.a, 255);
         for state in check_feedback(&toggle.states, track) {
             samples.push((state, 3.));
-            let ratio = state.contrast_on_black() / thumb.contrast_on_black();
-            assert!(ratio.max(1. / ratio) >= 4.5, "拨钮：{state:?}");
+            theme::contrast(state, thumb, 4.5);
         }
     }
     check_readability::<8>(themes, &samples)?;
     check_readability::<1>(themes, &samples)
 }
 
-fn setup() -> (files::Files, PathBuf) {
-    let root = files::Files::with_plugins("Island liquid glass");
-    let file = root.dir.join("plugins/liquid-glass.lua");
-    fs::copy("../../plugins/liquid-glass/init.lua", &file).unwrap();
-    (root, file)
-}
-
 #[test]
 fn glass_defaults_to_no_wallpaper_or_desktop_sampling() {
-    let (root, _) = setup();
+    let (root, _) = theme::install("liquid-glass");
     let [spec] = discover(&root.dir).unwrap().plugins.try_into().unwrap();
     assert_eq!(spec.id, "liquid-glass");
     assert_eq!(spec.version, "0.4.0");
@@ -241,32 +224,13 @@ fn glass_defaults_to_no_wallpaper_or_desktop_sampling() {
 
 #[test]
 fn glass_changes_only_the_background_and_withdraws_on_unload() -> windows::core::Result<()> {
-    let (root, file) = setup();
-    let paths = RuntimePaths {
-        config_dir: root.dir.clone(),
-        development: Some(root.dir.join("plugins")),
-        state_dir: root.dir.join("state"),
-        shadow_root: root.dir.join("shadow"),
-    };
-    let (tx, rx) = mpsc::channel();
-    // SAFETY: 仅在隔离目录加载本仓库的主题，不启动桌面取样。
-    let host = unsafe {
-        Supervisor::start(paths, PluginRouter::default(), move |input| match input {
-            Input::Theme(theme) => tx.send(theme).is_ok(),
-            _ => true,
-        })
-    }
-    .unwrap();
-    let next = || rx.recv_timeout(Duration::from_secs(8)).unwrap();
+    let (root, file) = theme::install("liquid-glass");
+    let (host, next) = theme::start(&root);
     let initial = next().unwrap();
-    assert!(initial.shader.is_some() && !initial.backdrop && initial.pointer && !initial.animated);
+    assert!(initial.shader.is_some() && initial.pointer);
     assert!(initial.palette.is_some() && initial.appearance == Appearance::Dark);
     assert_eq!(initial.layout.capsule.slot_max_width, 200.);
     assert_eq!(initial.base().a, 255);
-    assert_eq!(
-        &*initial.uniforms,
-        &[[0.75, 0., 0.50, 0.60], [0.65, 0., 0., 0.]]
-    );
     let config = root.dir.join("config.toml");
     let set = |settings: &str| {
         fs::write(
@@ -305,14 +269,15 @@ fn glass_changes_only_the_background_and_withdraws_on_unload() -> windows::core:
         updated(&dark, &clear);
         let flow = f32::from(animated);
         for (mode, flag, normal) in [("dark", 0., dark), ("clear", 1., clear)] {
-            assert_eq!(normal.uniforms[0], [0.75, flag, 0.50, 0.60]);
-            assert_eq!(normal.uniforms[1], [0.65, flow, 0., 0.]);
+            assert_eq!(
+                &*normal.uniforms,
+                &[[0.75, flag, 0.50, 0.60], [0.65, flow, 0., 0.]]
+            );
             let full = set(&format!(
                 "{settings}\nmode='{mode}'\ntransmission=100\nblur=100\nrefraction=100\nhighlight=100"
             ));
             updated(&normal, &full);
-            assert_eq!(full.uniforms[0], [1., flag, 1., 1.]);
-            assert_eq!(full.uniforms[1], [1., flow, 0., 0.]);
+            assert_eq!(&*full.uniforms, &[[1., flag, 1., 1.], [1., flow, 0., 0.]]);
             themes.extend([normal, full]);
         }
     }

@@ -5,6 +5,8 @@ mod badge;
 mod cdylib;
 #[path = "common/inbox.rs"]
 mod inbox;
+#[path = "common/prefs.rs"]
+mod prefs;
 #[path = "common/preview.rs"]
 mod preview;
 #[allow(dead_code, reason = "只使用插件夹具和有界接收")]
@@ -23,13 +25,9 @@ use island_core::{
     theme::palette::SurfaceId,
     view::{Color, Key, ViewKind},
 };
-use island_script::{PluginHost, PrefsSession, PrefsUpdate, UnloadResult};
-use std::{fs, os::windows::io::AsRawHandle};
+use island_script::{PluginHost, PrefsSession, UnloadResult};
+use std::fs;
 use support::Fixture;
-use windows::Win32::{
-    Foundation::{HANDLE, WAIT_OBJECT_0},
-    System::Threading::WaitForSingleObject,
-};
 
 const HTTP: &str = r#"
 local bili = require "island.bilibili"
@@ -125,10 +123,9 @@ return { request_async = function(req, callback)
 end }
 "#;
 
-fn files(live: bool) -> Fixture {
+fn files() -> Fixture {
     let f = Fixture::new();
-    let mock = (!live).then(|| [AVATAR, HTTP].concat());
-    f.install_with_http("bilibili", mock.as_deref());
+    f.install_with_http("bilibili", &[AVATAR, HTTP].concat());
     let assets = f.dir.join("plugins/bilibili.store");
     fs::create_dir(&assets).unwrap();
     fs::copy(
@@ -143,12 +140,7 @@ fn files(live: bool) -> Fixture {
 
 fn account(s: &PrefsSession, expected: &str) -> ActionId {
     loop {
-        // SAFETY: 事件的生命周期由偏好会话持有；不输出包含二维码的页面。
-        let wake = unsafe { WaitForSingleObject(HANDLE(s.wake_handle().as_raw_handle()), 12000) };
-        assert_eq!(wake, WAIT_OBJECT_0, "等待账号状态：{expected}");
-        let Some(PrefsUpdate::Page(page)) = s.try_take() else {
-            panic!("偏好页加载失败")
-        };
+        let page = prefs::page(s);
         let PrefsNode::Section {
             actions,
             description,
@@ -182,7 +174,7 @@ const DM: &str = r#"single_unread {"code":0,"data":{"follow_unread":1,"unfollow_
 
 #[test]
 fn scan_cancel_expiry_login_and_logout() {
-    let f = files(false);
+    let f = files();
     let (mut host, rx) = f.start_with_drafts();
     // 预览从入队起限时 300 ms；等入口和 DLL 加载完成后再请求。
     assert!(step(&host, "idle").is_empty());
@@ -198,44 +190,44 @@ fn scan_cancel_expiry_login_and_logout() {
         preview::check(&host, "bilibili", channel, text);
     }
     let open = || host.router().open_preferences("bilibili").unwrap().unwrap();
+    let scan = |s: &PrefsSession, button| {
+        assert!(s.action(button, None));
+        account(s, "正在获取");
+        step(&host, QR);
+        account(s, "二维码")
+    };
     let s = open();
-    assert!(s.action(account(&s, "登录后"), None));
-    account(&s, "正在获取");
-    step(&host, QR);
-    account(&s, "二维码");
+    scan(&s, account(&s, "登录后"));
     step(&host, "wait");
     drop(s);
     let s = open();
     let login = account(&s, "登录后");
     step(&host, &format!("!{CONFIRM}"));
     assert!(rx.try_recv().is_err());
-    assert!(s.action(login, None));
-    account(&s, "正在获取");
-    step(&host, QR);
+    let cancel = scan(&s, login);
     step(&host, "wait");
-    step(&host, r#"poll {"code":0,"data":{"code":86038}}"#);
-    let mut login = account(&s, "过期");
-    let scan = |button| {
-        assert!(s.action(button, None));
-        account(&s, "正在获取");
-        step(&host, QR);
-        account(&s, "二维码");
-        step(&host, "wait");
-    };
+    step(&host, r#"poll {"code":0,"data":{"code":86101}}"#);
+    step(&host, "wait");
+    assert!(s.action(cancel, None));
+    let mut login = account(&s, "登录后");
+    step(&host, "idle");
     for (input, expected) in [
+        (r#"poll {"code":0,"data":{"code":86038}}"#, "过期"),
         (r#"poll {"code":-412,"message":"private"}"#, "-412"),
         (
             r#"poll {"code":0,"data":{"code":0,"url":""}}"#,
             "未收到有效登录凭据",
         ),
     ] {
-        scan(login);
+        scan(&s, login);
+        step(&host, "wait");
         step(&host, input);
         login = account(&s, expected);
         assert!(rx.try_recv().is_err());
     }
     for success in [CONFIRM, "poll cookies"] {
-        scan(login);
+        scan(&s, login);
+        step(&host, "wait");
         step(&host, r#"poll {"code":0,"data":{"code":86090}}"#);
         account(&s, "手机上确认");
         step(&host, "wait");
@@ -258,10 +250,7 @@ fn scan_cancel_expiry_login_and_logout() {
         assert!(step(&host, &format!("!{NAV}")).is_empty());
     }
     // 不关闭偏好页，在扫码轮询间隙从外部切换账号。
-    assert!(s.action(login, None));
-    account(&s, "正在获取");
-    step(&host, QR);
-    account(&s, "二维码");
+    scan(&s, login);
     let mut cfg = host.plugins()[0].settings.clone();
     cfg["account"] = toml::Value::Table(toml::toml! {slot = "demo"});
     // SAFETY: 热更新只切换测试凭据槽，仍使用隔离目录和模拟网络。
@@ -360,7 +349,7 @@ fn lists(host: &PluginHost, overrides: &[&str]) -> Vec<HostCommand> {
 }
 
 fn signed_in() -> Fixture {
-    let f = files(false);
+    let f = files();
     fs::write(
         f.dir.join("config.toml"),
         "[plugins.bilibili.settings]\naccount={slot='demo'}\n",
@@ -1410,7 +1399,7 @@ fn sign_distinguishes_request_errors_and_accepts_todays_login_reward() {
 
 #[test]
 fn local_history_recovers_after_timeout_and_survives_settings_and_account_changes() {
-    let f = files(false);
+    let f = files();
     fs::write(
         f.dir.join("config.toml"),
         "[plugins.bilibili.settings]\naccount={slot='demo'}\nauto_sign=true\n",
@@ -1545,37 +1534,5 @@ fn local_history_recovers_after_timeout_and_survives_settings_and_account_change
             .any(|c| matches!(c, HostCommand::End(_)))
     );
     step(&host, "idle");
-    assert_eq!(host.unload("bilibili"), UnloadResult::Exited);
-}
-
-#[test]
-#[ignore = "手动验证真实二维码和首次轮询；不显示二维码、不确认登录、不接收凭据"]
-fn live_qr_and_cancel() {
-    let f = files(true);
-    // 只报告真实轮询是否返回未扫码，二维码、轮询键和响应内容不传出测试 VM。
-    let path = f.dir.join("plugins/bilibili.lua");
-    let mut entry = fs::read_to_string(&path).unwrap();
-    entry.push_str(
-        r#"
-local decode = bili.decode
-bili.decode = function(...)
-    local r, err = decode(...)
-    if r and r.status == 86101 then island.activity { id = "unscanned" } end
-    return r, err
-end
-"#,
-    );
-    fs::write(path, entry).unwrap();
-    let mut host = f.start();
-    let s = host.router().open_preferences("bilibili").unwrap().unwrap();
-    assert!(s.action(account(&s, "登录后"), None));
-    let cancel = account(&s, "二维码");
-    assert!(
-        matches!(host.recv_timeout(std::time::Duration::from_secs(12)),
-        Some(HostCommand::Upsert(s)) if s.id.id.as_ref() == "unscanned")
-    );
-    assert!(s.action(cancel, None));
-    account(&s, "登录后");
-    drop(s);
     assert_eq!(host.unload("bilibili"), UnloadResult::Exited);
 }

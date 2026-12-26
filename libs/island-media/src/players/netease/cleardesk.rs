@@ -847,39 +847,38 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
-    fn live_controls_minimized() {
-        let _apt = Apartment::init(windows::Win32::System::Com::COINIT_MULTITHREADED).unwrap();
-        let host = window().expect("netease window");
-        let pid = owner(host);
-        let minimized = unsafe { IsIconic(host).as_bool() };
-        let style = unsafe { GetWindowLongPtrW(host, GWL_EXSTYLE) };
-        unsafe {
-            let _ = ShowWindow(host, SW_SHOWMINNOACTIVE);
-        }
-        std::thread::sleep(Duration::from_millis(300));
-        // 实机使用可收藏的完整歌曲，首次探测和再次命中均不能留下透明窗口。
-        let probe = || {
-            let ready = Controls::find(host, pid).is_some_and(|c| {
-                [
-                    Command::Previous,
-                    Command::Toggle,
-                    Command::Next,
-                    Command::Like,
-                ]
-                .into_iter()
-                .all(|cmd| c.can(cmd))
-            });
-            let after = unsafe { GetWindowLongPtrW(host, GWL_EXSTYLE) };
-            ready
-                && unsafe { IsIconic(host).as_bool() }
-                && (style ^ after) & WS_EX_LAYERED.0 as isize == 0
+    fn restore_minimizes_and_removes_only_the_temporary_layer() -> windows::core::Result<()> {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
         };
-        let results = [probe(), probe()];
-        if !minimized && owns(host, pid) {
-            let _ = unsafe { ShowWindow(host, SW_SHOWNOACTIVATE) };
+        // SAFETY: 用本线程的无激活工具窗模拟临时透明状态，不查找或操作桌面播放器。
+        unsafe {
+            let style = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+            let host = CreateWindowExW(
+                style | WS_EX_LAYERED,
+                w!("STATIC"),
+                None,
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                None,
+                None,
+                None,
+                None,
+            )?;
+            drop(MinimizedWindow {
+                host,
+                pid: std::process::id(),
+            });
+            let minimized = IsIconic(host).as_bool();
+            let after = GetWindowLongPtrW(host, GWL_EXSTYLE) as u32;
+            DestroyWindow(host)?;
+            assert!(minimized);
+            assert_eq!(after & (style | WS_EX_LAYERED).0, style.0);
         }
-        assert_eq!(results, [true, true]);
+        Ok(())
     }
 
     #[test]

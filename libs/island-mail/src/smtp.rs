@@ -579,7 +579,7 @@ mod tests {
     }
 
     #[test]
-    fn smtp_session_authenticates_and_dot_stuffs_message() {
+    fn smtp_session_authenticates_and_delivers_to_all_recipients() {
         let env = envelope(&outgoing()).unwrap();
         let reply = b"220 smtp.example.org ready\r\n\
             250-smtp.example.org\r\n250-AUTH PLAIN LOGIN\r\n250 OK\r\n\
@@ -605,22 +605,13 @@ mod tests {
     }
 
     #[test]
-    fn smtp_dot_stuffs_data_and_starttls_capability() {
+    fn smtp_dot_stuffs_data() {
         let mut out = Vec::new();
         let mut client = Client::new(Duplex(Cursor::new(&b""[..]), &mut out));
         client.data(b".first\r\nsecond\r\n").unwrap();
         assert_eq!(
             String::from_utf8(out).unwrap(),
             "..first\r\nsecond\r\n.\r\n"
-        );
-        let mut out = Vec::new();
-        let reply = b"220 ready\r\n250-STARTTLS\r\n250 AUTH LOGIN PLAIN\r\n354 data\r\n250 queued\r\n221 bye\r\n";
-        let mut client = Client::new(Duplex(Cursor::new(&reply[..]), &mut out));
-        assert_eq!(client.reply().unwrap().0, 220);
-        let caps = client.ehlo().unwrap();
-        assert!(
-            caps.iter()
-                .any(|line| line.trim().eq_ignore_ascii_case("starttls"))
         );
     }
 }

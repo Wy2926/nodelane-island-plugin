@@ -207,35 +207,6 @@ fn microsoft_rejects_malformed_translation() {
     assert_eq!(trace(&f), "read\nrequest\nstop\n");
 }
 
-fn live_translation(provider: &str) {
-    let (f, mut host) = open(&format!("provider='{provider}'"));
-    step(&host, "live");
-    request(&host);
-    let result = updated(
-        host.recv_timeout(std::time::Duration::from_secs(12))
-            .unwrap(),
-    );
-    assert!(
-        result.views.expanded.bottom.is_some(),
-        "{provider} 未返回译文：{}",
-        trace(&f)
-    );
-    assert!(body(&result).contains("风筝"), "{provider} 译文不符");
-    assert_eq!(host.unload("translate"), UnloadResult::Exited);
-}
-
-#[test]
-#[ignore = "向微软翻译发送固定英文例句"]
-fn live_microsoft() {
-    live_translation("microsoft");
-}
-
-#[test]
-#[ignore = "向 Google 翻译发送固定英文例句"]
-fn live_google() {
-    live_translation("google");
-}
-
 #[test]
 fn changing_copy_permission_cancels_the_old_read_and_requires_another_click() {
     let (f, mut host) = open("");

@@ -353,7 +353,6 @@ fn check_idle(ready: HANDLE, host: &PluginHost) {
 fn receive(host: &PluginHost, start: Instant, step: &str) -> HostCommand {
     let command = host.recv_timeout(LIMIT.saturating_sub(start.elapsed()));
     let elapsed = start.elapsed();
-    eprintln!("{step}: {elapsed:?}");
     assert!(
         elapsed <= LIMIT,
         "{step} took {elapsed:?} (budget {LIMIT:?})"

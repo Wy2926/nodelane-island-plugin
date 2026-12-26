@@ -43,6 +43,4 @@ Google 只连接 `translate.googleapis.com`，参考社区公开的[网页端点
 
 需使用 NodeLane Island 0.4.15 或更高版本。按[随包模块](../modules/index.md)装配 `island/selection.dll`、`island/clipboard.dll`、`island/json.dll` 和 `island/utf8.dll`。在插件仓库 `qa/host` 目录运行 `cargo test --locked --test plugin_translate` 可离线回放分段选区、响应、原文与译文切换、续译、复制、取消和卸载。用例使用合成数据与内存剪贴板，无需密钥。
 
-手动验证在线渠道可运行 `cargo test --locked --test plugin_translate live_ -- --ignored`。只向 Google 和微软发送固定例句 `A blue kite rises.`，不读取桌面选区。
-
 [发行插件](plugins.md) · [HTTP 与 JSON](../modules/http.md)

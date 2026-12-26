@@ -1,4 +1,6 @@
 //! 真实插件线程与模块。登录、网络及账号切换只回放隔离样例。
+#[path = "common/badge.rs"]
+mod badge;
 #[path = "common/cdylib.rs"]
 mod cdylib;
 #[path = "common/inbox.rs"]
@@ -19,7 +21,7 @@ use island_core::{
     prefs::{ActionId, PrefsInput, PrefsNode, PrefsPage, SelectValue, SettingValue},
     stage::StageEvent,
     theme::palette::{Role, SurfaceId},
-    view::{CanvasBrush, CanvasOp, Color, Key, ViewKind},
+    view::{Color, Key, ViewKind},
 };
 use island_script::{PluginEvent, PluginHost, PluginRouter, PrefsSession, UnloadResult, discover};
 use prefs::page as prefs_page;
@@ -28,6 +30,7 @@ use support::Fixture;
 
 const SIGNED: &str = "account = { slot = 'demo' }";
 const PROFILE: &str = r#"profile {"uid":"1","name":"微光","level":2,"coin":398}"#;
+const UPDATED_PROFILE: &str = r#"profile {"uid":"1","name":"微光","level":3,"coin":405}"#;
 const NO_MESSAGES: &str = "at=false\nreply=false\nmessage=false\nsystem=false";
 const UNSIGNED: &str = r#"attendance {"signed":false}"#;
 const COUNTS: &str = r#"counts {"at":1,"reply":1,"message":1}"#;
@@ -240,26 +243,10 @@ fn old_unread_has_no_alert_and_new_comments_are_combined() {
         // 已下载的本人头像保留原始红色 PNG，即使与未读点同色也不染色。
         assert!(matches!(&photo.paint, Paint::Image(i, _) if i.bgra.as_ref() == [0, 0, 255, 255]));
         assert_eq!((photo.rect.width, photo.rect.height), (22., 22.));
-        assert_eq!(dot.paint, Paint::Surface(Color::surface(surface)));
-        assert_eq!(
-            (dot.rect.width, dot.rect.height, dot.radius),
-            (10., 10., 5.)
-        );
+        badge::unread(dot, ring);
         assert_eq!(dot.rect.right(), photo.rect.right());
         assert_eq!(dot.rect.y, photo.rect.y);
-        assert_eq!(ring.rect, dot.rect);
         assert_eq!(ring.id, NodeId::Stable(Identity::Key(badge.clone())));
-        let Paint::Canvas(c) = &ring.paint else {
-            panic!("缺少未读点内环")
-        };
-        assert_eq!((c.width, c.height), (10., 10.));
-        let ink = Color {
-            surface,
-            ..Color::semantic(Role::Primary)
-        };
-        assert!(matches!(&*c.ops, [CanvasOp::Arc {
-            center: (5., 5.), radius: 4., sweep: 360., width: 2., color: CanvasBrush::Solid(color), ..
-        }] if *color == ink));
     }
     assert!(!compact(&activity.views, Some(&overview)).has_elements());
     assert!(!layout::minimal(&activity.views, Some(&overview), &Monospace).has_elements());
@@ -292,8 +279,9 @@ fn old_unread_has_no_alert_and_new_comments_are_combined() {
     step(&host, "timer 60000");
     let cmds = messages(&host, COUNTS, MESSAGE);
     assert_eq!(channels(&cmds), ["at"]);
-    assert!(has(&inbox(&cmds), "2 条未读"));
-    click(&host, &inbox(&cmds), "at");
+    let overview = inbox(&cmds);
+    assert!(has(&overview, "2 条未读"));
+    click(&host, &overview, "at");
     let rows = inbox(&step(&host, "absent posts"));
     assert!(has(&rows, "冬夜星图") && has(&rows, "1 条未读"));
     assert!(matches!(&inbox::button(&rows, "comment:123").paint, Paint::Button(b) if b.plain));
@@ -340,12 +328,12 @@ fn dismiss_ignores_only_the_displayed_message_without_opening_the_browser() {
     assert!(matches!(initial.primitives[0].paint, Paint::Template(..)));
     assert_eq!(faces(&initial), [GRAY]);
     assert!(initial.size.width <= 46.);
-    step(&host, "timer 60000");
     let body = r#"message {"items":[
         {"id":"2","actor":"小林","uid":"2","receiver":"1","title":"新消息","unread":true,"kind":"message"},
         {"id":"1","actor":"小云","uid":"3","receiver":"1","title":"另一条","unread":true,"kind":"message"}
     ]}"#;
     let poll = || {
+        step(&host, "timer 60000");
         step(&host, r#"counts {"at":0,"reply":0,"message":2}"#);
         step(&host, body)
     };
@@ -363,7 +351,6 @@ fn dismiss_ignores_only_the_displayed_message_without_opening_the_browser() {
     let list = inbox(&dismissed);
     assert!(has(&list, "1 条未读") && has(&list, "•  小云") && !has(&list, "•  小林"));
     assert!(channels(&step(&host, "face2 pixel")).is_empty());
-    step(&host, "timer 60000");
     assert!(poll().is_empty());
     assert_eq!(host.unload("nodeseek"), UnloadResult::Exited);
 }
@@ -398,8 +385,9 @@ fn avatars_follow_each_sender_despite_rejection_and_out_of_order_replies() {
     check_sender(&step(&host, "face3 pixel"), "reply", "回信", &[3]);
     let at = step(&host, "face2 pixel");
     check_sender(&at, "at", "星夜", &[2]);
-    assert_eq!(faces(&inbox(&at)), [1, 4, 3, 2]);
-    click(&host, &inbox(&at), "at");
+    let overview = inbox(&at);
+    assert_eq!(faces(&overview), [1, 4, 3, 2]);
+    click(&host, &overview, "at");
     assert_eq!(faces(&inbox(&step(&host, "absent face2"))), [2]);
     assert_eq!(host.unload("nodeseek"), UnloadResult::Exited);
 }
@@ -425,8 +413,8 @@ fn avatar_checks_mime_and_size_before_decoding_and_recovers_on_refresh() {
 
 #[test]
 fn corrected_comment_uid_updates_only_its_live_alert_from_cache() {
+    let f = files(SIGNED);
     for invalid in ["", r#""uid":"1","#] {
-        let f = files(SIGNED);
         let mut host = f.start();
         empty_round(&host);
         step(&host, "face1 pixel");
@@ -471,12 +459,11 @@ fn keyword_posts_are_newer_than_baseline_and_use_literal_titles() {
             &host,
             &POSTS.replace("101", id).replace("VPS [云] 小机", title),
         );
-        assert_eq!(
-            channels(&cmds),
-            if expected { vec!["posts"] } else { vec![] }
-        );
         if expected {
+            assert_eq!(channels(&cmds), ["posts"]);
             assert!(step(&host, "post103 403").is_empty());
+        } else {
+            assert!(channels(&cmds).is_empty());
         }
         step(&host, &format!("absent post{id}"));
     }
@@ -641,7 +628,8 @@ fn private_messages_respect_recipient_and_recover_after_failure() {
     let message = alert(&cmds, "message");
     let v = expanded(&message.views);
     assert!(has(&v, "小鸟") && has(&v, "记得带伞") && has(&v, "2 小时前"));
-    assert!(has(&inbox(&cmds), "3 条未读"));
+    let overview = inbox(&cmds);
+    assert!(has(&overview, "3 条未读"));
     assert_eq!(v.buttons().count(), 1);
     let system = alert(&cmds, "system");
     assert!(host.route(StageEvent::AlertEnded(
@@ -657,14 +645,15 @@ fn private_messages_respect_recipient_and_recover_after_failure() {
     )));
     assert!(has(&inbox(&step(&host, "opened message:3")), "2 条未读"));
     step(&host, "webviews 0");
-    click(&host, &inbox(&cmds), "refresh");
+    click(&host, &overview, "refresh");
     let swap = step(&host, r#"profile {"uid":"4","name":"晚霞"}"#);
     assert!(swap.iter().any(|c| matches!(c, HostCommand::End(_))));
     step(&host, AT);
     step(&host, REPLY);
     let fresh = step(&host, MESSAGE);
     assert!(channels(&fresh).is_empty());
-    assert!(has(&inbox(&fresh), "晚霞") && has(&inbox(&fresh), "1 条未读"));
+    let view = inbox(&fresh);
+    assert!(has(&view, "晚霞") && has(&view, "1 条未读"));
     assert!(step(&host, "!face1 pixel").is_empty());
     assert!(step(&host, "!face2 pixel").is_empty());
     assert_eq!(faces(&inbox(&step(&host, "face4 pixel"))), [4, GRAY]);
@@ -719,19 +708,20 @@ fn section_action(session: &PrefsSession, section: usize, text: &str, i: usize) 
     }
 }
 
+fn unsigned_account(host: &PluginHost) -> Vec<HostCommand> {
+    step(host, "daily");
+    step(host, PROFILE);
+    step(host, UNSIGNED)
+}
+
 #[test]
 fn automatic_sign_in_defaults_to_random_and_rolls_over_at_beijing_midnight() {
     let f = files(&format!("{SIGNED}\n{NO_MESSAGES}"));
     let mut host = f.start();
-    step(&host, "daily");
-    step(&host, PROFILE);
-    step(&host, UNSIGNED);
+    unsigned_account(&host);
     step(&host, "absent sign_fixed");
     step(&host, r#"sign_random {"signed":true,"gain":7,"coin":405}"#);
-    let card = inbox(&step(
-        &host,
-        r#"profile {"uid":"1","name":"微光","level":3,"coin":405}"#,
-    ));
+    let card = inbox(&step(&host, UPDATED_PROFILE));
     for text in ["微光", "Lv.3", "鸡腿 405", "今日签到 +7"] {
         assert!(has(&card, text), "{text}");
     }
@@ -756,9 +746,7 @@ fn manual_fixed_sign_in_reads_the_real_gain_after_an_uncertain_reply() {
         "{SIGNED}\n{NO_MESSAGES}\nauto_sign=false\nsign_mode='fixed'"
     ));
     let mut host = f.start();
-    step(&host, "daily");
-    step(&host, PROFILE);
-    let card = inbox(&step(&host, UNSIGNED));
+    let card = inbox(&unsigned_account(&host));
     assert!(has(&card, "今日未签到"));
     step(&host, "absent sign_fixed");
     step(&host, "absent sign_random");
@@ -783,15 +771,10 @@ fn manual_fixed_sign_in_reads_the_real_gain_after_an_uncertain_reply() {
 fn sign_in_failure_does_not_stop_messages_or_replay_the_write() {
     let f = files(&format!("{SIGNED}\nsign_mode='fixed'"));
     let mut host = f.start();
-    step(&host, "daily");
-    step(&host, PROFILE);
-    step(&host, UNSIGNED);
+    unsigned_account(&host);
     step(&host, "attempts 20833:1:");
     step(&host, "sign_fixed timeout");
-    step(&host, "attendance network");
-    step(&host, AT);
-    step(&host, REPLY);
-    let card = inbox(&step(&host, MESSAGE));
+    let card = inbox(&messages(&host, "attendance network", MESSAGE));
     assert!(has(&card, "签到未确认") && has(&card, "2 条未读"));
     step(&host, "advance 900");
     step(&host, "timer 60000");
@@ -806,9 +789,7 @@ fn sign_in_failure_does_not_stop_messages_or_replay_the_write() {
 fn sign_in_never_follows_a_change_of_account_in_the_same_refresh() {
     let f = files(&format!("{SIGNED}\n{NO_MESSAGES}"));
     let mut host = f.start();
-    step(&host, "daily");
-    step(&host, PROFILE);
-    step(&host, UNSIGNED);
+    unsigned_account(&host);
     step(&host, r#"sign_random {"signed":true,"gain":7,"coin":405}"#);
     step(
         &host,
@@ -836,9 +817,7 @@ fn sign_in_never_follows_a_change_of_account_in_the_same_refresh() {
 fn uncertain_writes_survive_reload_and_allow_explicit_retry_and_next_day() {
     let f = files(&format!("{SIGNED}\n{NO_MESSAGES}"));
     let mut host = f.start();
-    step(&host, "daily");
-    step(&host, PROFILE);
-    step(&host, UNSIGNED);
+    unsigned_account(&host);
     step(&host, "sign_random timeout");
     step(&host, UNSIGNED);
     step(&host, "attempts 20833:1:");
@@ -875,19 +854,14 @@ fn uncertain_writes_survive_reload_and_allow_explicit_retry_and_next_day() {
 fn profile_retry_keeps_confirmed_gain_without_another_write() {
     let f = files(&format!("{SIGNED}\n{NO_MESSAGES}"));
     let mut host = f.start();
-    step(&host, "daily");
-    step(&host, PROFILE);
-    step(&host, UNSIGNED);
+    unsigned_account(&host);
     step(&host, "sign_random network");
     step(&host, r#"attendance {"signed":true,"gain":7}"#);
     let card = inbox(&step(&host, "profile timeout"));
     assert!(has(&card, "今日签到 +7") && !has(&card, "鸡腿 398"));
     step(&host, "advance 60");
     step(&host, "timer 60000");
-    let card = inbox(&step(
-        &host,
-        r#"profile {"uid":"1","name":"微光","level":3,"coin":405}"#,
-    ));
+    let card = inbox(&step(&host, UPDATED_PROFILE));
     assert!(has(&card, "鸡腿 405") && has(&card, "Lv.3") && has(&card, "今日签到 +7"));
     step(&host, "absent sign_random");
     step(&host, "absent attendance");
@@ -917,9 +891,7 @@ fn unreadable_ledger_or_failed_attempt_storage_prevents_sign_in() {
 fn changing_settings_discards_a_late_sign_in_and_preserves_the_server_limit() {
     let f = files(SIGNED);
     let mut host = f.start();
-    step(&host, "daily");
-    step(&host, PROFILE);
-    step(&host, UNSIGNED);
+    unsigned_account(&host);
     step(&host, "pending sign_random");
     configure(&mut host, &["auto_sign"], false);
     step(
@@ -1015,14 +987,8 @@ fn post_editor_offers_all_or_nine_fixed_boards_without_a_login() {
     // 指定板块后不能把空选区保存为全站监控。
     assert!(s.action(draft.footer_actions[0].on_click.clone(), None));
     let edit = change(&prefs_page(&s), 2, tags(&["trade", "photo-share"]));
-    assert!(
-        s.action(
-            edit.subview.as_ref().unwrap().footer_actions[0]
-                .on_click
-                .clone(),
-            None
-        )
-    );
+    let save = &edit.subview.as_ref().unwrap().footer_actions[0];
+    assert!(s.action(save.on_click.clone(), None));
     let saved = prefs_page(&s);
     let PrefsNode::Section { children, .. } = saved.tabs[1].children[1].content() else {
         panic!()
@@ -1106,12 +1072,12 @@ fn previews_use_no_credentials_and_logout_ignores_late_callbacks() {
 
 #[test]
 fn access_errors_discard_partial_results_and_stop_until_user_action() {
+    let f = files(SIGNED);
     for (error, status) in [
         ("expired", "请重新登录"),
         ("blocked", "请完成网站验证"),
         ("unauthorized", "请登录并同步"),
     ] {
-        let f = files(SIGNED);
         let mut host = f.start();
         empty_round(&host);
         step(&host, "timer 60000");
@@ -1146,8 +1112,8 @@ fn access_errors_discard_partial_results_and_stop_until_user_action() {
 
 #[test]
 fn avatar_retry_after_delays_only_pictures_and_recovers_on_normal_sync() {
+    let f = files(SIGNED);
     for response in ["face1 429", "face1 503"] {
-        let f = files(SIGNED);
         let mut host = f.start();
         empty_round(&host);
         step(&host, "timer 60000");

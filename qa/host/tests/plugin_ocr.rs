@@ -42,9 +42,6 @@ fn open() -> (Fixture, PluginHost) {
         fs::copy(src.join(from), dir.join(to)).unwrap();
     }
     let host = f.start();
-    assert_eq!(&*host.plugins()[0].commands[0].id, "capture");
-    preview::check(&host, "ocr", "default", "已复制");
-    preview::check(&host, "ocr", "feedback", "已复制");
     (f, host)
 }
 
@@ -272,6 +269,9 @@ fn fullscreen_selection_recovers_progress_and_draws_result_banner() {
 fn fast_copy_precedes_the_banner_without_a_presentation_event() {
     let (_f, mut host) = open();
     step(&host, "0");
+    assert_eq!(&*host.plugins()[0].commands[0].id, "capture");
+    preview::check(&host, "ocr", "default", "已复制");
+    preview::check(&host, "ocr", "feedback", "已复制");
     hotkey(&host);
     hotkey(&host);
     let done = step(&host, "text");

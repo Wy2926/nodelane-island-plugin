@@ -15,9 +15,8 @@ PLUGIN=HERE.parent
 NOW=int(time.time())
 def uid(n):return f'00000000-0000-4000-8000-{n:012x}'
 
-def begin(run,sdk):
-    run(f'package.path=[=[{PLUGIN.as_posix()}/?.lua;{sdk.as_posix()}/?.lua;]=]..package.path')
-    run(f'now={NOW};os.time=function()return now end; a="{uid(1)}"; b="{uid(2)}"; c="{uid(3)}"')
+def begin(run):
+    run(f'now={NOW};os.time=function()return now end; a="{uid(1)}"; b="{uid(2)}"')
     run((HERE/'host.lua').read_text(encoding='utf-8'))
 
 def test(dll,sdk):
@@ -29,11 +28,11 @@ def test(dll,sdk):
         folder=Path(tmp)/'FluxDown'
         folder.mkdir()
         dbpath=folder/'flux_down.db'
-        with runtime(dll) as run:
-            begin(run,sdk)
+        with runtime(dll,PLUGIN,sdk) as run:
+            begin(run)
             run('update();update();assert(activity.state.unavailable);events.unload()')
         assert not dbpath.exists()
-        with closing(sqlite3.connect(dbpath)) as db,runtime(dll) as run:
+        with closing(sqlite3.connect(dbpath)) as db,runtime(dll,PLUGIN,sdk) as run:
             db.executescript("""
               PRAGMA journal_mode=WAL;
               CREATE TABLE tasks(id TEXT PRIMARY KEY,status INTEGER,file_name TEXT,created_at TEXT,
@@ -49,7 +48,7 @@ def test(dll,sdk):
             add(90,3,3600)
             add(91,4,1)
             add(1,2,done=1024)
-            begin(run,sdk)
+            begin(run)
             run("""
               validate(1,true,0)
               assert(watching and contains(activity.current.expanded,"已暂停"))

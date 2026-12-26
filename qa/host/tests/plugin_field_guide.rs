@@ -1,6 +1,6 @@
 #[allow(dead_code)]
-#[path = "common/files.rs"]
-mod files;
+#[path = "common/theme.rs"]
+mod theme;
 
 use island_core::{
     Stage,
@@ -16,14 +16,9 @@ use island_core::{
     },
     view::{CanvasBrush, CanvasOp, Color, Rect, TextStyle, View},
 };
-use island_script::{PluginRouter, RuntimePaths, Supervisor, discover};
-use std::{fs, path::Path, sync::mpsc, time::Duration};
-
-fn contrast(a: Color, b: Color, minimum: f32) {
-    assert_eq!((a.a, b.a), (255, 255));
-    let ratio = a.contrast_on_black() / b.contrast_on_black();
-    assert!(ratio.max(1. / ratio) >= minimum, "{a:?} / {b:?}");
-}
+use island_script::discover;
+use std::{fs, path::Path, time::Duration};
+use theme::contrast;
 
 fn check_theme(theme: &Theme) {
     assert_eq!(theme.appearance, Appearance::Light);
@@ -72,9 +67,8 @@ fn check_theme(theme: &Theme) {
 
 #[test]
 fn field_guide_keeps_the_same_activity_clickable_through_unload() {
-    let root = files::Files::with_plugins("Island field guide");
-    let plugins = root.dir.join("plugins");
-    let dir = plugins.join("field-guide");
+    let root = theme::Files::with_plugins("Island field guide");
+    let dir = root.dir.join("plugins/field-guide");
     let source = Path::new("../../plugins/field-guide");
     fs::create_dir_all(dir.join("field-guide.store")).unwrap();
     for file in ["init.lua", "shell.lua", "controls.lua"] {
@@ -90,22 +84,7 @@ fn field_guide_keeps_the_same_activity_clickable_through_unload() {
     assert_eq!(spec.name, "赤壳 · 像素图鉴");
     assert_eq!(spec.api, 1);
     assert_eq!(spec.min_host.as_deref(), Some("0.4.16"));
-    let paths = RuntimePaths {
-        config_dir: root.dir.clone(),
-        development: Some(plugins),
-        state_dir: root.dir.join("state"),
-        shadow_root: root.dir.join("shadow"),
-    };
-    let (tx, rx) = mpsc::channel();
-    // SAFETY: 仅在隔离目录加载仓库主题，不启动桌面取样。
-    let host = unsafe {
-        Supervisor::start(paths, PluginRouter::default(), move |input| match input {
-            Input::Theme(theme) => tx.send(theme).is_ok(),
-            _ => true,
-        })
-    }
-    .unwrap();
-    let next = || rx.recv_timeout(Duration::from_secs(8)).unwrap();
+    let (host, next) = theme::start(&root);
     let theme = next().unwrap();
     check_theme(&theme);
 

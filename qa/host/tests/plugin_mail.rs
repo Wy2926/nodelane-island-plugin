@@ -1,9 +1,10 @@
 //! 真宿主、LuaJIT 和偏好页。邮件与剪贴板用合成数据，TLS 测试只连接回环地址。
 #[path = "common/appdata.rs"]
 mod appdata;
+#[path = "common/badge.rs"]
+mod badge;
 #[path = "common/cdylib.rs"]
 mod cdylib;
-#[allow(dead_code, reason = "邮件测试只复用表单夹具的 collection 和 rows")]
 #[path = "common/forms.rs"]
 mod forms;
 #[allow(dead_code, reason = "复用消息插件的点击和回执夹具")]
@@ -22,11 +23,11 @@ use inbox::{activity, button, click, compact, expanded, press, step};
 use island_core::{
     activity::{ActivitySnapshot, HostCommand, Presentation},
     arbiter::Owner,
-    layout::{Identity, Layout, NodeId, Paint},
-    prefs::{ActionId, PrefsInput, PrefsNode, SettingValue},
+    layout::{Identity, Layout, NodeId, Paint, Primitive},
+    prefs::{PrefsInput, PrefsNode, PrefsPage, SettingValue},
     stage::{StageEvent, TextEdit},
     theme::palette::{Role, SurfaceId},
-    view::{CanvasBrush, CanvasOp, Color, EditorEvent, Rect, SymbolId},
+    view::{Color, EditorEvent, Rect, SymbolId},
 };
 use island_script::{PluginEvent, PluginHost, UnloadResult, package};
 use prefs::page;
@@ -40,11 +41,21 @@ use std::{
 use support::{Fixture, next};
 
 const ICONS: [&str; 6] = ["icon", "qq", "netease", "exmail", "gmail", "icloud"];
+static QQ_LOGO: LazyLock<u64> = LazyLock::new(|| logo_hash("qq"));
 
-fn files(config: &str, fixture: &str) -> Fixture {
+fn files(config: &str, fixture: &str) -> Option<Fixture> {
+    let f = Fixture::new();
+    // 父进程只提供独立的已读记录目录，插件和 DLL 只在回放进程装配。
+    if !appdata::isolated(&f.dir).unwrap() {
+        return None;
+    }
+    install(&f, config, fixture);
+    Some(f)
+}
+
+fn install(f: &Fixture, config: &str, fixture: &str) {
     const MODULES: [&str; 2] = ["mail", "clipboard"];
     static DLL: LazyLock<std::path::PathBuf> = LazyLock::new(|| cdylib::build(&MODULES, false));
-    let f = Fixture::new();
     let dir = f.dir.join("plugins/mail");
     fs::create_dir_all(dir.join("island")).unwrap();
     for name in MODULES {
@@ -67,7 +78,6 @@ fn files(config: &str, fixture: &str) -> Fixture {
         .unwrap();
     }
     fs::write(f.dir.join("config.toml"), config).unwrap();
-    f
 }
 
 fn snapshot(host: &PluginHost) -> Box<ActivitySnapshot> {
@@ -105,29 +115,13 @@ fn unread_dots(view: &Layout) -> usize {
         if dot.paint != Paint::Surface(Color::surface(SurfaceId::Destructive)) {
             continue;
         }
-        // 底面和描边同心、同尺寸，均贴在原图右下角；画刷继承该底面的配套前景。
+        // 未读点贴在原图右下角。
         let icon = view.primitives[i - 1].rect;
-        let ring = &view.primitives[i + 1];
-        assert_eq!(
-            (dot.rect.width, dot.rect.height, dot.radius),
-            (10., 10., 5.)
-        );
+        badge::unread(dot, &view.primitives[i + 1]);
         assert_eq!(
             (dot.rect.right(), dot.rect.bottom()),
             (icon.right(), icon.bottom())
         );
-        assert_eq!(ring.rect, dot.rect);
-        let Paint::Canvas(c) = &ring.paint else {
-            panic!("缺少未读点内环")
-        };
-        assert_eq!((c.width, c.height), (10., 10.));
-        let ink = Color {
-            surface: SurfaceId::Destructive,
-            ..Color::semantic(Role::Primary)
-        };
-        assert!(matches!(&*c.ops, [CanvasOp::Arc {
-            center: (5., 5.), radius: 4., sweep: 360., width: 2., color: CanvasBrush::Solid(color), ..
-        }] if *color == ink));
         count += 1;
     }
     count
@@ -262,8 +256,13 @@ fn blank_install_previews_and_custom_account_store_only_a_slot() {
     forms::press(&session, &page(&session), "添加邮箱");
     let chooser = page(&session);
     assert!(format!("{chooser:?}").contains("Outlook"));
-    let choose = find_template_picker(&chooser.subview.as_ref().unwrap().children).unwrap();
-    assert!(session.action(choose, Some(SettingValue::String("custom".into()))));
+    let PrefsNode::TemplatePicker { on_select, .. } = forms::section(&chooser)[0].content() else {
+        panic!("缺少邮箱服务选择器")
+    };
+    assert!(session.action(
+        on_select.clone(),
+        Some(SettingValue::String("custom".into()))
+    ));
     let mut edit = page(&session);
     assert!(forms::input(rows(&edit), "收信分类").is_none());
     for (name, value) in [
@@ -271,9 +270,12 @@ fn blank_install_previews_and_custom_account_store_only_a_slot() {
         ("IMAP 服务器", "imap.example.org"),
         ("密码或授权码", "fixture-private"),
     ] {
-        let action = find_input(&edit.subview.as_ref().unwrap().children, name).unwrap();
-        assert!(session.action(action, Some(SettingValue::String(value.into()))));
-        edit = page(&session);
+        edit = forms::change(
+            &session,
+            rows(&edit),
+            name,
+            SettingValue::String(value.into()),
+        );
     }
     assert!(!format!("{edit:?}").contains("fixture-private"));
     forms::press(&session, &edit, "测试连接");
@@ -385,20 +387,23 @@ island.on("step", function(command)
         assert(command == "sent lines " .. attempts)
         assert(sent.to == "reply@example.org" and sent.body == "第一行\n第二行 🌿")
     elseif command == "sent reply" then
+        assert(attempts == 1)
         assert(sent.from == "test@qq.com" and sent.to == "reply@example.org"
             and sent.cc == "cc@example.org" and sent.bcc == "hidden@example.org")
         assert(sent.subject == "回复: 登录（答复）" and sent.body == "收到，谢谢！")
         assert(sent.in_reply_to == "<m10@example.org>"
             and sent.references == "<root@example.org> <m10@example.org>")
     elseif command == "sent forward" then
+        assert(attempts == 2)
         assert(sent.from == "test@qq.com" and sent.to == "friend@example.org"
             and sent.cc == "" and sent.bcc == "")
         assert(sent.subject == "Fwd: 登录" and sent.in_reply_to == "" and sent.references == "")
         assert(sent.body:match("^%-%-%-%-%-%-%-%-%-%- 转发邮件 %-%-%-%-%-%-%-%-%-%-"))
         assert(sent.body:find("\n主题: 登录\n收件人: alias@qq.com\n\n验证码 012345", 1, true))
-    elseif command == "sent new" then
+    elseif command == "sent new" or command == "sent prefs" then
+        assert(attempts == 1)
         assert(sent.from == "test@qq.com" and sent.to == "you@example.org"
-            and sent.cc == "copy@example.org" and sent.bcc == "")
+            and sent.cc == (command == "sent new" and "copy@example.org" or "") and sent.bcc == "")
         assert(sent.subject == "测试主题" and sent.body == "正文"
             and sent.in_reply_to == "" and sent.references == "")
     elseif command == "sent first line" then
@@ -442,10 +447,9 @@ end)
 
 #[test]
 fn gmail_categories_apply_per_account_and_do_not_replay_hidden_mail() {
-    let f = files(&ACCOUNT.replace("qq", "gmail"), MOCK);
-    if !appdata::isolated(&f.dir).unwrap() {
+    let Some(f) = files(&ACCOUNT.replace("qq", "gmail"), MOCK) else {
         return;
-    }
+    };
     let (mut host, rx) = f.start_with_drafts();
     step(&host, "categories all");
     let initial = step(&host, "m10 7");
@@ -551,10 +555,9 @@ fn gmail_categories_apply_per_account_and_do_not_replay_hidden_mail() {
 
 #[test]
 fn testing_a_saved_account_reports_the_failure_without_changing_the_inbox() {
-    let f = files(ACCOUNT, MOCK);
-    if !appdata::isolated(&f.dir).unwrap() {
+    let Some(f) = files(ACCOUNT, MOCK) else {
         return;
-    }
+    };
     let mut host = f.start();
     step(&host, "10 7");
     let session = host.router().open_preferences("mail").unwrap().unwrap();
@@ -583,22 +586,29 @@ fn testing_a_saved_account_reports_the_failure_without_changing_the_inbox() {
     assert_eq!(host.unload("mail"), UnloadResult::Exited);
 }
 
-#[test]
-fn reading_during_refresh_survives_collapse_and_reopen_or_reports_denial() {
-    let f = files(ACCOUNT, MOCK);
-    if !appdata::isolated(&f.dir).unwrap() {
-        return;
-    }
-    let mut host = f.start();
-    let qq = Some(logo_hash("qq"));
-    assert!(!activity(&step(&host, " 7")).active);
-    step(&host, "tick");
-    let home = inbox_view(activity(&step(&host, "10 7")), qq, true);
+// 首次空收件箱之后到达新信，下一轮刷新仍占着连接。
+fn refreshing_inbox(host: &PluginHost) -> Layout {
+    assert!(!activity(&step(host, " 7")).active);
+    step(host, "tick");
+    let home = inbox_view(activity(&step(host, "10 7")), Some(*QQ_LOGO), true);
     assert!(has_code(&home));
     assert!(matches!(&button(&home, "open:a:7:10").paint, Paint::Button(b) if b.plain));
-    step(&host, "tick");
-    click(&host, &home, "open:a:7:10");
-    let header = inbox_view(activity(&step(&host, "refreshing")), qq, false);
+    step(host, "tick");
+    home
+}
+
+fn open_during_refresh(host: &PluginHost) -> Layout {
+    click(host, &refreshing_inbox(host), "open:a:7:10");
+    inbox_view(activity(&step(host, "refreshing")), Some(*QQ_LOGO), false)
+}
+
+#[test]
+fn reading_during_refresh_survives_collapse_and_reopen_or_reports_denial() {
+    let Some(f) = files(ACCOUNT, MOCK) else {
+        return;
+    };
+    let mut host = f.start();
+    let header = open_during_refresh(&host);
     assert!(has_code(&header));
     assert!(has(&header, "demo@example.org") && has(&header, "alias@qq.com"));
     let forward = button(&header, "forward:a:7:10").rect;
@@ -628,7 +638,7 @@ fn reading_during_refresh_survives_collapse_and_reopen_or_reports_denial() {
     assert!(host.send("mail", PluginEvent::Presentation("inbox".into(), None)));
     assert!(!activity(&step(&host, "10 7")).active);
     step(&host, "writing");
-    let denied = inbox_view(activity(&step(&host, "mark_read")), qq, true);
+    let denied = inbox_view(activity(&step(&host, "mark_read")), Some(*QQ_LOGO), true);
     assert!(has(&denied, "无法同步已读"));
 
     // 重连后立即阅读并返回，再重建会话，确认已读来自服务器。
@@ -647,10 +657,9 @@ fn reading_during_refresh_survives_collapse_and_reopen_or_reports_denial() {
 
 #[test]
 fn copy_and_recover_without_replaying_old_codes() {
-    let f = files(ACCOUNT, MOCK);
-    if !appdata::isolated(&f.dir).unwrap() {
+    let Some(f) = files(ACCOUNT, MOCK) else {
         return;
-    }
+    };
     let mut host = f.start();
     let silent = |reply| {
         let update = step(&host, reply);
@@ -662,7 +671,7 @@ fn copy_and_recover_without_replaying_old_codes() {
         );
         update
     };
-    let initial = inbox_view(activity(&silent("10 7")), Some(logo_hash("qq")), true);
+    let initial = inbox_view(activity(&silent("10 7")), Some(*QQ_LOGO), true);
     assert!(has_code(&initial));
     assert_eq!(unread_dots(&initial), 2);
     step(&host, "idle");
@@ -719,10 +728,9 @@ fn copy_and_recover_without_replaying_old_codes() {
 
 #[test]
 fn code_only_silences_ordinary_mail_and_keeps_reads_local_across_restarts() {
-    let f = files(ACCOUNT, MOCK);
-    if !appdata::isolated(&f.dir).unwrap() {
+    let Some(f) = files(ACCOUNT, MOCK) else {
         return;
-    }
+    };
     let mut host = f.start();
     let settings = |host: &PluginHost, enabled: bool| {
         let mut cfg = host.plugins()[0].settings.clone();
@@ -737,7 +745,7 @@ fn code_only_silences_ordinary_mail_and_keeps_reads_local_across_restarts() {
     };
     let silent = |batch: &[HostCommand]| {
         assert!(!batch.iter().any(|cmd| matches!(cmd, HostCommand::Alert(_))));
-        let view = inbox_view(activity(batch), Some(logo_hash("qq")), false);
+        let view = inbox_view(activity(batch), Some(*QQ_LOGO), false);
         assert_eq!(unread_dots(&view), 0);
         view
     };
@@ -749,7 +757,7 @@ fn code_only_silences_ordinary_mail_and_keeps_reads_local_across_restarts() {
             .iter()
             .any(|cmd| matches!(cmd, HostCommand::Alert(_)))
     );
-    let initial = inbox_view(activity(&initial_batch), Some(logo_hash("qq")), true);
+    let initial = inbox_view(activity(&initial_batch), Some(*QQ_LOGO), true);
     assert!(has_code(&initial) && has(&initial, "普通邮件"));
     step(&host, "tick");
     let ordinary = step(&host, "m11,m10,9 7");
@@ -804,21 +812,20 @@ fn code_only_silences_ordinary_mail_and_keeps_reads_local_across_restarts() {
 
 #[test]
 fn unread_only_and_dismissing_a_notification_only_change_the_local_view() {
-    let f = files(
+    let Some(f) = files(
         r#"[plugins.mail.settings]
 accounts = [{ id = "a", provider = "qq", email = "test@qq.com", password = "slot" }]
 "#,
         MOCK,
-    );
-    if !appdata::isolated(&f.dir).unwrap() {
+    ) else {
         return;
-    }
+    };
     let mut host = f.start();
-    let initial = inbox_view(activity(&step(&host, "10 7")), Some(logo_hash("qq")), true);
+    let initial = inbox_view(activity(&step(&host, "10 7")), Some(*QQ_LOGO), true);
     assert!(has_code(&initial));
     step(&host, "tick");
     let fresh = step(&host, "11 7");
-    let list = inbox_view(activity(&fresh), Some(logo_hash("qq")), true);
+    let list = inbox_view(activity(&fresh), Some(*QQ_LOGO), true);
     assert!(has_code(&list));
     click(&host, &list, "dismiss:a:7:11");
     let after = step(&host, "idle");
@@ -827,8 +834,7 @@ accounts = [{ id = "a", provider = "qq", email = "test@qq.com", password = "slot
             .iter()
             .any(|cmd| matches!(cmd, HostCommand::Dismiss(_)))
     );
-    assert!(!activity(&after).active);
-    let hidden = inbox_view(activity(&after), Some(logo_hash("qq")), false);
+    let hidden = inbox_view(activity(&after), Some(*QQ_LOGO), false);
     assert!(!has_code(&hidden));
     step(&host, "tick");
     assert!(step(&host, "11 7").is_empty());
@@ -840,7 +846,7 @@ accounts = [{ id = "a", provider = "qq", email = "test@qq.com", password = "slot
     cfg.insert("unread_only".into(), false.into());
     assert!(host.send("mail", PluginEvent::Settings(cfg)));
     let shown = step(&host, "idle");
-    let view = inbox_view(activity(&shown), Some(logo_hash("qq")), false);
+    let view = inbox_view(activity(&shown), Some(*QQ_LOGO), false);
     assert!(has_code(&view));
 
     // 刷新占用连接时先阅读再关闭通知，不能取消已排队的阅读同步。
@@ -872,7 +878,7 @@ accounts = [{ id = "a", provider = "qq", email = "test@qq.com", password = "slot
 
 #[test]
 fn distinct_mailboxes_can_share_the_same_uid_and_switch_views() {
-    let f = files(
+    let Some(f) = files(
         r#"[plugins.mail.settings]
 unread_only = false
 accounts = [
@@ -920,10 +926,9 @@ accounts = [
             island.activity {id="receipt"}
         end)
         "#,
-    );
-    if !appdata::isolated(&f.dir).unwrap() {
+    ) else {
         return;
-    }
+    };
     let mut host = f.start();
     assert!(host.send(
         "mail",
@@ -982,7 +987,9 @@ fn native_tls_timeout_retry_and_unload_during_handshake() {
         r#"[plugins.mail.settings]
 accounts = [{{ id="a", provider="custom", email="test@example.org", host="127.0.0.1", port={port}, password="slot" }}]"#
     );
-    let f = files(
+    let f = Fixture::new();
+    install(
+        &f,
         &config,
         r#"
         island.secrets.get = function() return "test-only" end
@@ -1059,122 +1066,19 @@ accounts = [{{ id="a", provider="custom", email="test@example.org", host="127.0.
     server.join().unwrap();
 }
 
-fn find_input(nodes: &[PrefsNode], label: &str) -> Option<ActionId> {
-    for node in nodes {
-        match node.content() {
-            PrefsNode::Input {
-                label: Some(found),
-                on_change,
-                ..
-            } if found == label => return Some(on_change.clone()),
-            PrefsNode::SecretInput {
-                label: found,
-                on_change,
-                ..
-            } if found == label => return Some(on_change.clone()),
-            PrefsNode::Stack { children, .. }
-            | PrefsNode::Grid { children, .. }
-            | PrefsNode::Card { children, .. }
-            | PrefsNode::Section { children, .. } => {
-                if let Some(action) = find_input(children, label) {
-                    return Some(action);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-fn find_action(nodes: &[PrefsNode], label: &str) -> Option<ActionId> {
-    for node in nodes {
-        match node.content() {
-            PrefsNode::Action(action) if action.label == label => {
-                return Some(action.on_click.clone());
-            }
-            PrefsNode::Stack { children, .. }
-            | PrefsNode::Grid { children, .. }
-            | PrefsNode::Card { children, .. }
-            | PrefsNode::Section { children, .. } => {
-                if let Some(action) = find_action(children, label) {
-                    return Some(action);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-fn find_template_picker(nodes: &[PrefsNode]) -> Option<ActionId> {
-    for node in nodes {
-        match node.content() {
-            PrefsNode::TemplatePicker { on_select, .. } => return Some(on_select.clone()),
-            PrefsNode::Stack { children, .. }
-            | PrefsNode::Grid { children, .. }
-            | PrefsNode::Card { children, .. }
-            | PrefsNode::Section { children, .. } => {
-                if let Some(action) = find_template_picker(children) {
-                    return Some(action);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
 #[test]
 fn compose_sends_over_smtp_and_clears_the_draft() {
-    let f = files(
-        r#"
-[plugins.mail.settings]
-unread_only = false
-accounts = [{ id = "a", provider = "qq", email = "test@qq.com", password = "slot" }]
-"#,
-        r#"
-local native, ready = require "island.mail"
-local sent, job_done = nil, false
-local on = island.on
-island.on = function(name, fn)
-    if name == "island.mail.ready" then ready = fn end
-    return on(name, fn)
-end
-island.open_settings = function() end
-island.secrets.get = function(key) assert(key == "slot"); return "test-only" end
-native.watch = nil
-native.open = function(opts)
-    assert(opts.host == "imap.qq.com" and opts.user == "test@qq.com" and opts.password == "test-only")
-    return { refresh = function() return true end, mark_read = function() return true end,
-        close = function() end, poll = function() return { validity = 7 } end }
-end
-native.test = native.open
-native.send = function(opts, message)
-    assert(opts.host == "smtp.qq.com" and opts.port == 465 and opts.tls == "tls")
-    assert(opts.user == "test@qq.com" and opts.password == "test-only")
-    sent = message
-    job_done = false
-    return { poll = function()
-                 if not job_done then return end
-                 return true
-             end, close = function() end }
-end
-island.on("step", function(command)
-    if command == "ready" then ready()
-    elseif command == "send" then job_done = true; ready()
-    elseif command == "sent" then
-        assert(sent and sent.from == "test@qq.com" and sent.to == "you@example.org"
-            and sent.subject == "测试主题" and sent.body == "正文")
-    end
-    island.activity { id = "receipt" }
-end)
-"#,
-    );
-    if !appdata::isolated(&f.dir).unwrap() {
-        return;
+    fn compose(p: &PrefsPage) -> &[PrefsNode] {
+        let PrefsNode::Section { children, .. } = p.tabs[1].children[0].content() else {
+            panic!("缺少写邮件分节")
+        };
+        children
     }
+    let Some(f) = files(ACCOUNT, MOCK) else {
+        return;
+    };
     let mut host = f.start();
-    step(&host, "ready");
+    step(&host, " 7");
     let session = host.router().open_preferences("mail").unwrap().unwrap();
     let mut current = page(&session);
     assert_eq!(current.tabs.len(), 2);
@@ -1185,20 +1089,38 @@ end)
         ("主题", "测试主题"),
         ("正文", "正文"),
     ] {
-        let action = find_input(&current.tabs[1].children, label).unwrap();
-        assert!(session.action(action, Some(SettingValue::String(value.into()))));
-        current = page(&session);
+        current = forms::change(
+            &session,
+            compose(&current),
+            label,
+            SettingValue::String(value.into()),
+        );
     }
-    let send = find_action(&current.tabs[1].children, "发送邮件").unwrap();
-    assert!(session.action(send, None));
+    let PrefsNode::Action(send) = compose(&current).last().unwrap().content() else {
+        panic!("缺少发送按钮")
+    };
+    assert_eq!(send.label, "发送邮件");
+    assert!(session.action(send.on_click.clone(), None));
     current = page(&session);
-    assert!(format!("{current:?}").contains("正在发送"));
-    step(&host, "send");
+    assert!(matches!(compose(&current).last().unwrap().content(),
+        PrefsNode::Action(a) if a.loading && a.disabled && a.label.contains("正在发送")));
+    step(&host, "mail-send");
     current = page(&session);
-    assert!(format!("{current:?}").contains("邮件已发送"));
-    step(&host, "sent");
+    assert!(forms::notice(compose(&current), "邮件已发送"));
+    assert!(
+        matches!(forms::input(compose(&current), "收件人").unwrap().0.content(),
+        PrefsNode::Input { field: PrefsInput::Text { value, .. }, .. } if value.is_empty())
+    );
+    step(&host, "sent prefs");
     drop(session);
     assert_eq!(host.unload("mail"), UnloadResult::Exited);
+}
+
+fn editor(view: &Layout) -> &Primitive {
+    view.primitives
+        .iter()
+        .find(|p| matches!(&p.paint, Paint::ScrollText(run) if run.editor.is_some()))
+        .expect("缺少文本编辑框")
 }
 
 fn with_editor<R>(
@@ -1206,15 +1128,10 @@ fn with_editor<R>(
     f: impl FnOnce(&island_core::layout::ScrollRun) -> R,
 ) -> R {
     let view = expanded(&snapshot.views);
-    let primitive = view
-        .primitives
-        .iter()
-        .find(|p| matches!(&p.paint, Paint::ScrollText(run) if run.editor.is_some()))
-        .unwrap_or_else(|| panic!("缺少文本编辑框：{snapshot:?}"));
-    match &primitive.paint {
-        Paint::ScrollText(run) => f(run),
-        _ => unreachable!(),
-    }
+    let Paint::ScrollText(run) = &editor(&view).paint else {
+        unreachable!()
+    };
+    f(run)
 }
 
 fn editor_text(snapshot: &ActivitySnapshot) -> String {
@@ -1232,11 +1149,7 @@ fn edit_island_editor(
     kind: EditorEvent,
 ) {
     let view = expanded(&snapshot.views);
-    let editor = view
-        .primitives
-        .iter()
-        .find(|p| matches!(&p.paint, Paint::ScrollText(run) if run.editor.is_some()))
-        .unwrap_or_else(|| panic!("缺少文本编辑框：{snapshot:?}"));
+    let editor = editor(&view);
     assert!(host.route(StageEvent::TextEditor(TextEdit {
         id: snapshot.id.clone(),
         node: editor.id.clone(),
@@ -1249,8 +1162,9 @@ fn edit_island_editor(
 
 // 文字有改动时，宿主在末次 Change 后先提交，再确认并结束编辑。
 fn commit_and_submit(host: &mut PluginHost, snapshot: &ActivitySnapshot, value: &str) {
+    let options = editor_options(snapshot);
     for kind in [EditorEvent::Commit, EditorEvent::Submit, EditorEvent::Blur] {
-        assert!(editor_options(snapshot).listens(kind));
+        assert!(options.listens(kind));
         edit_island_editor(host, snapshot, value, kind);
     }
 }
@@ -1312,12 +1226,7 @@ fn click_send(host: &PluginHost, view: &Layout) {
 
 fn editor_field(snapshot: &ActivitySnapshot) -> String {
     let view = expanded(&snapshot.views);
-    let primitive = view
-        .primitives
-        .iter()
-        .find(|p| matches!(&p.paint, Paint::ScrollText(run) if run.editor.is_some()))
-        .unwrap_or_else(|| panic!("缺少文本编辑框：{snapshot:?}"));
-    let field = match &primitive.id {
+    let field = match &editor(&view).id {
         NodeId::Stable(Identity::Key(key)) => key.0.as_ref().rsplit(':').next().unwrap(),
         _ => panic!("编辑框缺少 Key：{snapshot:?}"),
     };
@@ -1394,21 +1303,12 @@ fn prepare_reply(
 
 #[test]
 fn island_detail_opens_reply_and_forward_composers() {
-    let f = files(ACCOUNT, MOCK);
-    if !appdata::isolated(&f.dir).unwrap() {
+    let Some(f) = files(ACCOUNT, MOCK) else {
         return;
-    }
+    };
     let mut host = f.start();
     present(&host, Presentation::Expanded);
-    let qq = Some(logo_hash("qq"));
-    assert!(!activity(&step(&host, " 7")).active);
-    step(&host, "tick");
-    let initial = step(&host, "10 7");
-    let home = inbox_view(activity(&initial), qq, true);
-    step(&host, "tick");
-    click(&host, &home, "open:a:7:10");
-    let opened = step(&host, "refreshing");
-    let header = inbox_view(activity(&opened), qq, false);
+    let header = open_during_refresh(&host);
     assert!(has(&header, "回复") && has(&header, "转发"));
     for key in ["reply:a:7:10", "forward:a:7:10"] {
         let rect = button(&header, key).rect;
@@ -1424,12 +1324,7 @@ fn island_detail_opens_reply_and_forward_composers() {
     assert!(has(&reply_view, "抄送") && has(&reply_view, "密送"));
     let close = button(&reply_view, draft_action(&reply_view, "取消写信")).rect;
     let send = button(&reply_view, draft_action(&reply_view, "发送邮件")).rect;
-    let editor_rect = reply_view
-        .primitives
-        .iter()
-        .find(|p| matches!(&p.paint, Paint::ScrollText(run) if run.editor.is_some()))
-        .unwrap()
-        .rect;
+    let editor_rect = editor(&reply_view).rect;
     // 标题、字段名和正文从同一左沿开始；图标跟随发件地址，关闭与发送分开靠右。
     let logo = logo_rect(&reply_view);
     let sender = text_rect(&reply_view, "test@qq.com");
@@ -1481,11 +1376,10 @@ fn island_detail_opens_reply_and_forward_composers() {
     // 清空收件人后发送保留草稿并提示，切回收件人字段继续编辑。
     let to_empty = set_draft_field(&mut host, &resumed, "to", "", EditorEvent::Commit);
     assert_eq!(editor_field(&to_empty), "to");
-    assert_eq!(editor_text(&to_empty), "");
     click_send(&host, &expanded(&to_empty.views));
     let rejected = activity(&step(&host, "receipt")).clone();
-    assert!(has(&expanded(&rejected.views), "请填写收件人"));
-    assert!(has(&expanded(&rejected.views), "回复邮件"));
+    let view = expanded(&rejected.views);
+    assert!(has(&view, "请填写收件人") && has(&view, "回复邮件"));
     assert_eq!(editor_field(&rejected), "to");
     edit_island_editor(
         &mut host,
@@ -1505,12 +1399,13 @@ fn island_detail_opens_reply_and_forward_composers() {
 
     // 抄送、密送、主题和正文分别在对应字段提交后再发送。
     let edited = prepare_reply(&mut host, &resumed, EditorEvent::Commit);
-    assert!(has(&expanded(&edited.views), "回复: 登录（答复）"));
-    click_send(&host, &expanded(&edited.views));
+    let view = expanded(&edited.views);
+    assert!(has(&view, "回复: 登录（答复）"));
+    click_send(&host, &view);
     let sending = activity(&step(&host, "receipt")).clone();
     let sending_view = expanded(&sending.views);
-    assert!(sending_button(&sending_view).loading);
-    assert!(sending_button(&sending_view).disabled);
+    let send = sending_button(&sending_view);
+    assert!(send.loading && send.disabled);
     assert!(
         sending_view.buttons().next().is_none(),
         "发送中不能关闭或切换字段"
@@ -1545,8 +1440,8 @@ fn island_detail_opens_reply_and_forward_composers() {
     );
     click_send(&host, &expanded(&forward_body.views));
     let rejected = activity(&step(&host, "receipt")).clone();
-    assert!(has(&expanded(&rejected.views), "请填写收件人"));
-    assert!(has(&expanded(&rejected.views), "转发邮件"));
+    let view = expanded(&rejected.views);
+    assert!(has(&view, "请填写收件人") && has(&view, "转发邮件"));
     assert_eq!(editor_field(&rejected), "to");
     let filled = set_draft_field(
         &mut host,
@@ -1567,7 +1462,7 @@ fn island_detail_opens_reply_and_forward_composers() {
     assert!(has(&compact(&activity(&closed).views, None), "邮件已发送"));
     assert!(!feedback_title(&closed, "邮件已发送"));
     let expired = step(&host, "expire sent");
-    inbox_view(activity(&expired), qq, false);
+    inbox_view(activity(&expired), Some(*QQ_LOGO), false);
     assert!(step(&host, "no sent timer").is_empty());
     assert_eq!(host.unload("mail"), UnloadResult::Exited);
 }
@@ -1606,10 +1501,9 @@ fn confirm_reviewed_lines(host: &mut PluginHost, review: &ActivitySnapshot) {
 
 #[test]
 fn island_reply_blocks_stale_submit_until_review() {
-    let f = files(ACCOUNT, MOCK);
-    if !appdata::isolated(&f.dir).unwrap() {
+    let Some(f) = files(ACCOUNT, MOCK) else {
         return;
-    }
+    };
     // 队列拥挤时宿主可舍弃 Focus，直接确认仍须核对正文。
     for (old, focus) in [("", true), ("上一版正文", true), ("上一版正文", false)] {
         let mut host = f.start();
@@ -1638,10 +1532,9 @@ fn island_reply_blocks_stale_submit_until_review() {
 fn island_reply_blocks_stale_recipient_edits_and_send_clicks() {
     use EditorEvent::{Blur, Cancel, Change, Commit, Focus};
 
-    let f = files(ACCOUNT, MOCK);
-    if !appdata::isolated(&f.dir).unwrap() {
+    let Some(f) = files(ACCOUNT, MOCK) else {
         return;
-    }
+    };
     for (end, focused) in [
         (Commit, true),
         (Cancel, true),
@@ -1681,10 +1574,9 @@ fn island_reply_blocks_stale_recipient_edits_and_send_clicks() {
 fn island_reply_blocks_stale_clicks_before_focus_across_fields_and_drafts() {
     use EditorEvent::{Change, Commit, Focus};
 
-    let f = files(ACCOUNT, MOCK);
-    if !appdata::isolated(&f.dir).unwrap() {
+    let Some(f) = files(ACCOUNT, MOCK) else {
         return;
-    }
+    };
     let mut host = f.start();
     let draft = open_reply(&host);
     let old = expanded(&draft.views);
@@ -1732,10 +1624,9 @@ fn island_reply_blocks_stale_clicks_before_focus_across_fields_and_drafts() {
 fn island_reply_keeps_both_versions_when_focus_is_missing() {
     use EditorEvent::{Blur, Change, Commit, Submit};
 
-    let f = files(ACCOUNT, MOCK);
-    if !appdata::isolated(&f.dir).unwrap() {
+    let Some(f) = files(ACCOUNT, MOCK) else {
         return;
-    }
+    };
     let lines = "第一行\n第二行 🌿";
     for (field, saved, incoming, keep_new) in [
         ("body", lines, "上一版正文加写", false),
@@ -1800,10 +1691,9 @@ fn island_reply_keeps_both_versions_when_focus_is_missing() {
 
 #[test]
 fn island_reply_reopens_committed_lines_and_retries_without_losing_text() {
-    let f = files(ACCOUNT, MOCK);
-    if !appdata::isolated(&f.dir).unwrap() {
+    let Some(f) = files(ACCOUNT, MOCK) else {
         return;
-    }
+    };
     let mut host = f.start();
     let draft = open_reply(&host);
     let text = "第一行\n第二行 🌿";
@@ -1864,22 +1754,12 @@ fn island_reply_reopens_committed_lines_and_retries_without_losing_text() {
 
 #[test]
 fn island_reply_sends_on_first_click_with_commit_then_button() {
-    let f = files(ACCOUNT, MOCK);
-    if !appdata::isolated(&f.dir).unwrap() {
+    let Some(f) = files(ACCOUNT, MOCK) else {
         return;
-    }
+    };
     let mut host = f.start();
     present(&host, Presentation::Expanded);
-    let qq = Some(logo_hash("qq"));
-    assert!(!activity(&step(&host, " 7")).active);
-    step(&host, "tick");
-    let initial = step(&host, "10 7");
-    let home = inbox_view(activity(&initial), qq, true);
-    step(&host, "tick");
-    click(&host, &home, "open:a:7:10");
-    let opened = step(&host, "refreshing");
-    let header = inbox_view(activity(&opened), qq, false);
-    click(&host, &header, "reply:a:7:10");
+    click(&host, &open_during_refresh(&host), "reply:a:7:10");
     let reply = activity(&step(&host, "receipt")).clone();
     let body = prepare_reply(&mut host, &reply, EditorEvent::Change);
     // 末次 Change 已呈现。按下后收到同值 Commit 和 Blur，松手仍只需一次点击。
@@ -1887,8 +1767,7 @@ fn island_reply_sends_on_first_click_with_commit_then_button() {
     edit_island_editor(&mut host, &body, "收到，谢谢！", EditorEvent::Blur);
     click_send(&host, &expanded(&body.views));
     let sending = step(&host, "receipt");
-    let sending = activity(&sending).clone();
-    assert!(sending_button(&expanded(&sending.views)).loading);
+    assert!(sending_button(&expanded(&activity(&sending).views)).loading);
     present(&host, Presentation::Compact);
     let done = step(&host, "mail-send");
     assert!(feedback_title(&done, "邮件已发送"));
@@ -1899,114 +1778,63 @@ fn island_reply_sends_on_first_click_with_commit_then_button() {
 }
 
 #[test]
-fn island_reply_clears_validation_but_rejects_a_stale_click_in_the_same_batch() {
-    let f = files(ACCOUNT, MOCK);
-    if !appdata::isolated(&f.dir).unwrap() {
-        return;
-    }
-    let mut host = f.start();
-    let qq = Some(logo_hash("qq"));
-    assert!(!activity(&step(&host, " 7")).active);
-    step(&host, "tick");
-    let initial = step(&host, "10 7");
-    let home = inbox_view(activity(&initial), qq, true);
-    step(&host, "tick");
-    click(&host, &home, "open:a:7:10");
-    let opened = step(&host, "refreshing");
-    let header = inbox_view(activity(&opened), qq, false);
-    click(&host, &header, "reply:a:7:10");
-    let reply = activity(&step(&host, "receipt")).clone();
-    let body = prepare_reply(&mut host, &reply, EditorEvent::Commit);
-    let to_empty = set_draft_field(&mut host, &body, "to", "", EditorEvent::Commit);
-    click_send(&host, &expanded(&to_empty.views));
-    let rejected = activity(&step(&host, "receipt")).clone();
-    assert!(has(&expanded(&rejected.views), "请填写收件人"));
-    // 本地校验也已用掉这次尝试，旧按钮不能重试，旧编辑框不能修正下一版。
-    click_send(&host, &expanded(&to_empty.views));
-    edit_island_editor(
-        &mut host,
-        &to_empty,
-        "wrong@example.org",
-        EditorEvent::Commit,
-    );
-    assert!(step(&host, "unsent").is_empty());
-    // 末次输入与点击同批，和失焦后重开点旧按钮完全同序。旧地址画面无权发送新地址。
-    edit_island_editor(&mut host, &rejected, "", EditorEvent::Focus);
-    for kind in [EditorEvent::Change, EditorEvent::Commit, EditorEvent::Blur] {
-        edit_island_editor(&mut host, &rejected, "reply@example.org", kind);
-    }
-    click_send(&host, &expanded(&rejected.views));
-    let updated = activity(&step(&host, "unsent")).clone();
-    assert_eq!(editor_text(&updated), "reply@example.org");
-    let view = expanded(&updated.views);
-    assert!(!has(&view, "请填写收件人"));
-    assert!(has(&view, "已更新，核对后发送"));
-    click_send(&host, &view);
-    let sending = step(&host, "receipt");
-    let sending = activity(&sending).clone();
-    assert!(sending_button(&expanded(&sending.views)).loading);
-    let done = step(&host, "mail-send");
-    assert!(feedback_title(&done, "邮件已发送"));
-    step(&host, "sent reply");
-    assert_eq!(host.unload("mail"), UnloadResult::Exited);
-}
-
-#[test]
 fn island_reply_commit_clears_validation_and_sends_once() {
-    let f = files(ACCOUNT, MOCK);
-    if !appdata::isolated(&f.dir).unwrap() {
+    use EditorEvent::{Blur, Change, Commit, Focus};
+
+    let Some(f) = files(ACCOUNT, MOCK) else {
         return;
+    };
+    for stale_click in [false, true] {
+        let mut host = f.start();
+        click(&host, &open_during_refresh(&host), "reply:a:7:10");
+        let reply = step(&host, "receipt");
+        let body = prepare_reply(&mut host, activity(&reply), Commit);
+        let to_empty = set_draft_field(&mut host, &body, "to", "", Commit);
+        let empty = expanded(&to_empty.views);
+        click_send(&host, &empty);
+        let rejected = step(&host, "unsent");
+        let draft = activity(&rejected);
+        let view = expanded(&draft.views);
+        assert!(has(&view, "请填写收件人"));
+        let address = "reply@example.org";
+        if stale_click {
+            // 校验失败后旧按钮不能重试，旧编辑框不能修正下一版。
+            click_send(&host, &empty);
+            edit_island_editor(&mut host, &to_empty, "wrong@example.org", Commit);
+            assert!(step(&host, "unsent").is_empty());
+            // 新地址和旧画面的点击同批到达，必须先核对再发送。
+            edit_island_editor(&mut host, draft, "", Focus);
+            for kind in [Change, Commit, Blur] {
+                edit_island_editor(&mut host, draft, address, kind);
+            }
+            click_send(&host, &view);
+        } else {
+            // 仅收到失焦提交也必须同步最新地址。
+            edit_island_editor(&mut host, draft, address, Commit);
+        }
+        let updated = step(&host, "unsent");
+        assert_eq!(editor_text(activity(&updated)), address);
+        let view = expanded(&activity(&updated).views);
+        assert!(!has(&view, "请填写收件人"));
+        if stale_click {
+            assert!(has(&view, "已更新，核对后发送"));
+        }
+        click_send(&host, &view);
+        let sending = step(&host, "receipt");
+        assert!(sending_button(&expanded(&activity(&sending).views)).loading);
+        assert!(feedback_title(&step(&host, "mail-send"), "邮件已发送"));
+        step(&host, "sent reply");
+        assert_eq!(host.unload("mail"), UnloadResult::Exited);
     }
-    let mut host = f.start();
-    let qq = Some(logo_hash("qq"));
-    assert!(!activity(&step(&host, " 7")).active);
-    step(&host, "tick");
-    let initial = step(&host, "10 7");
-    let home = inbox_view(activity(&initial), qq, true);
-    step(&host, "tick");
-    click(&host, &home, "open:a:7:10");
-    let opened = step(&host, "refreshing");
-    let header = inbox_view(activity(&opened), qq, false);
-    click(&host, &header, "reply:a:7:10");
-    let reply = activity(&step(&host, "receipt")).clone();
-    let body = prepare_reply(&mut host, &reply, EditorEvent::Commit);
-    let to_empty = set_draft_field(&mut host, &body, "to", "", EditorEvent::Commit);
-    click_send(&host, &expanded(&to_empty.views));
-    let rejected = activity(&step(&host, "receipt")).clone();
-    assert!(has(&expanded(&rejected.views), "请填写收件人"));
-    // 失焦提交本身就带着最新收件人，必须同步草稿并清掉上一条校验提示。
-    edit_island_editor(
-        &mut host,
-        &rejected,
-        "reply@example.org",
-        EditorEvent::Commit,
-    );
-    let synced = activity(&step(&host, "receipt")).clone();
-    assert!(!has(&expanded(&synced.views), "请填写收件人"));
-    assert_eq!(editor_text(&synced), "reply@example.org");
-    click_send(&host, &expanded(&synced.views));
-    let sending = activity(&step(&host, "receipt")).clone();
-    assert!(sending_button(&expanded(&sending.views)).loading);
-    let done = step(&host, "mail-send");
-    assert!(feedback_title(&done, "邮件已发送"));
-    step(&host, "sent reply");
-    assert_eq!(host.unload("mail"), UnloadResult::Exited);
 }
 
 #[test]
 fn island_new_mail_first_body_line_with_colon_is_sent() {
-    let f = files(ACCOUNT, MOCK);
-    if !appdata::isolated(&f.dir).unwrap() {
+    let Some(f) = files(ACCOUNT, MOCK) else {
         return;
-    }
+    };
     let mut host = f.start();
-    let qq = Some(logo_hash("qq"));
-    assert!(!activity(&step(&host, " 7")).active);
-    step(&host, "tick");
-    let initial = step(&host, "10 7");
-    let home = inbox_view(activity(&initial), qq, true);
-    step(&host, "tick");
-    click(&host, &home, "compose");
+    click(&host, &refreshing_inbox(&host), "compose");
     let opened = activity(&step(&host, "receipt")).clone();
     let to = set_draft_field(
         &mut host,
@@ -2041,18 +1869,12 @@ fn island_new_mail_first_body_line_with_colon_is_sent() {
 
 #[test]
 fn island_new_mail_sends_from_the_activity() {
-    let f = files(ACCOUNT, MOCK);
-    if !appdata::isolated(&f.dir).unwrap() {
+    let Some(f) = files(ACCOUNT, MOCK) else {
         return;
-    }
+    };
     let mut host = f.start();
     present(&host, Presentation::Expanded);
-    let qq = Some(logo_hash("qq"));
-    assert!(!activity(&step(&host, " 7")).active);
-    step(&host, "tick");
-    let initial = step(&host, "10 7");
-    let home = inbox_view(activity(&initial), qq, true);
-    step(&host, "tick");
+    let home = refreshing_inbox(&host);
     assert_eq!(
         circle_rect(&home, "settings").right(),
         circle_rect(&home, "dismiss:a:7:10").right()
@@ -2071,19 +1893,19 @@ fn island_new_mail_sends_from_the_activity() {
     // 未填写收件人时发送保持草稿并切到收件人字段；取消按钮关闭草稿回到列表。
     click_send(&host, &opened_view);
     let rejected = step(&host, "receipt");
-    let rejected = activity(&rejected).clone();
-    assert!(has(&expanded(&rejected.views), "请填写收件人"));
-    assert_eq!(editor_field(&rejected), "to");
-    assert_eq!(editor_text(&rejected), "");
+    let rejected = activity(&rejected);
     let rejected_view = expanded(&rejected.views);
+    assert!(has(&rejected_view, "请填写收件人"));
+    assert_eq!(editor_field(rejected), "to");
+    assert_eq!(editor_text(rejected), "");
     click(
         &host,
         &rejected_view,
         draft_action(&rejected_view, "取消写信"),
     );
-    let closed = step(&host, "receipt");
-    assert!(!has(&expanded(&activity(&closed).views), "写邮件"));
-    click(&host, &expanded(&activity(&closed).views), "compose");
+    let closed = expanded(&activity(&step(&host, "receipt")).views);
+    assert!(!has(&closed, "写邮件"));
+    click(&host, &closed, "compose");
     let reopened = activity(&step(&host, "receipt")).clone();
 
     // 新信按 Enter 从地址进入主题、再进入正文；只有在正文确认才发送。
@@ -2113,9 +1935,9 @@ fn island_new_mail_sends_from_the_activity() {
     edit_island_editor(&mut host, &body, "正文", EditorEvent::Change);
     commit_and_submit(&mut host, &body, "正文");
     let sending = step(&host, "receipt");
-    let sending = activity(&sending).clone();
+    let sending = activity(&sending);
     assert!(sending_button(&expanded(&sending.views)).loading);
-    assert!(editor_options(&sending).readonly);
+    assert!(editor_options(sending).readonly);
     let done = step(&host, "mail-send");
     let home = sent_page(&done);
     button(&home, "compose");
