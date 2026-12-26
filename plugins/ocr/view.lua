@@ -1,6 +1,6 @@
 local ui, p = island.ui, require "island.presentation"
 local icon = ui.image_source("ocr.store/icon.png")
-local accent = "#50C8FF"
+local accent = ui.color.adaptive("#50C8FF")
 local M = { accent = accent }
 
 local function logo(side)
@@ -38,7 +38,7 @@ function M.model(m, actions)
   else
     local function trigger(side)
       if not m.ready then return logo(side) end
-      return ui.button(logo(side), actions.capture, { key = "trigger", frame = { w = "fit" },
+      return ui.button(logo(side), actions.capture, { key = "trigger", style = "plain", frame = { w = "fit" },
         accessible_name = "框选识别并复制" })
     end
     minimal = trigger(18)

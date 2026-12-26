@@ -3,10 +3,10 @@
 @id          notifications
 @name        系统通知
 @description 在岛上收取 Windows 通知，按应用和内容筛选提醒，一键复制验证码或清空收件箱
-@version     0.1.5
+@version     0.1.6
 @author      NodeLane
 @api         1
-@min_host    0.4.7
+@min_host    0.4.15
 @icon        notifications.store/icon.png
 @tags        消息 系统 通知 验证码
 ==/IslandPlugin==

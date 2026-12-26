@@ -52,4 +52,4 @@ local text = island.ui.text("状态：" .. state.message, { key = "message" })
 
 没有变化？先查看诊断。同 ID 已安装的包优先于源码，用户设置优先于 Header 默认值。
 
-[开发指南](../index.md) · [选择 API](api.md) · [打包和导入](publish.md#本地导入)
+[开发指南](../index.md) · [选择 API](api.md) · [插件界面与主题适配](theming.md) · [打包和导入](publish.md#本地导入)

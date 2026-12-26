@@ -3,10 +3,10 @@
 @id          fluxdown
 @name        FluxDown
 @description 按文件位置显示分段进度、速度和剩余时间，逐个暂停或继续。下载完成或失败时提醒。
-@version     1.0.2
+@version     1.0.3
 @author      HelloByeAll
 @api         1
-@min_host    0.4.9
+@min_host    0.4.15
 @icon        fluxdown.store/icon.png
 @tags        FluxDown 下载 进度 任务
 ==/IslandPlugin==
@@ -47,7 +47,7 @@ end
 local function notice(list,ok)
   if #list==0 then return end
   local channel=ok and "done" or "failed"
-  island.alert{channel=channel,duration=settings.duration,accent=ok and "#72EABC" or "#FF8997",
+  island.alert{channel=channel,duration=settings.duration,accent=ok and island.ui.color.positive or island.ui.color.destructive,
     view=view.notice(list,ok,settings.names),on_click=cb.open}
 end
 

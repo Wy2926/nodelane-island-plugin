@@ -1,4 +1,6 @@
 //! 验证微信消息插件的类型开关（服务号与公众号默认静默）、横幅右上角直接关闭、实时设置、已读撤回、点击直达、预览与真实 DLL 卸载。
+#[path = "common/badge.rs"]
+mod badge;
 #[path = "common/cdylib.rs"]
 mod cdylib;
 #[allow(dead_code)]
@@ -19,7 +21,8 @@ use island_core::{
     arbiter::Owner,
     layout::{Layout, Paint},
     stage::StageEvent,
-    view::{Color, ImageFit},
+    theme::palette::Role,
+    view::ImageFit,
 };
 use island_script::{PluginHost, SettingsUpdate, UnloadResult};
 use std::{fs, time::Duration};
@@ -378,16 +381,20 @@ fn wechat_plugin_routes_uia_batches_previews_settings_and_activation() {
     finish(&host, &a_group, Preempted);
     let snap = expect_activity(&host, "inbox");
 
+    assert_eq!(snap.views.minimal, snap.views.compact_leading);
+    assert_eq!(snap.views.minimal, snap.views.compact_vertical);
     let folded = compact(&snap.views, None);
-    let [icon_prim, dot_prim] = folded.primitives.as_slice() else {
-        panic!("紧凑态应仅展示微信图标与红点");
+    let [icon, dot, ring] = folded.primitives.as_slice() else {
+        panic!("紧凑态应仅展示微信图标、未读点底面和内环");
     };
-    assert!(matches!(&icon_prim.paint, Paint::Image(i, _) if i.source_hash == wx_icon.source_hash));
-    assert!(
-        matches!(dot_prim.paint, Paint::Progress(p) if p.color == Some(Color::SEMANTIC_DESTRUCTIVE))
-    );
+    assert!(matches!(&icon.paint, Paint::Image(i, _) if i.source_hash == wx_icon.source_hash));
+    badge::unread(dot, ring);
+    assert_eq!(dot.rect.right(), icon.rect.right());
+    assert_eq!(dot.rect.bottom(), icon.rect.bottom());
+    let list = expanded(&snap.views);
+    assert!(!compact(&snap.views, Some(&list)).has_elements());
     assert_eq!(
-        &labels(&expanded(&snap.views))[..3],
+        &labels(&list)[..3],
         ["微信通知", "2 条待处理 · 1 条提到我", "全部忽略"]
     );
 
@@ -466,6 +473,9 @@ fn wechat_plugin_routes_uia_batches_previews_settings_and_activation() {
     assert_eq!(&rev_text[3..6], ["小林", "[2条] 记得带头盔", "10:43"]);
 
     // 点击积压消息直接唤醒微信；首次失败保留重试，第二次成功后移出积压。
+    assert!(
+        matches!(&inbox::button(&updated_inbox, "open:ride@chatroom").paint, Paint::Button(b) if b.plain)
+    );
     click(&host, &updated_inbox, "open:ride@chatroom");
     expect_activity(&host, "wake-failed");
     click(&host, &updated_inbox, "open:ride@chatroom");
@@ -585,6 +595,9 @@ fn wechat_plugin_loads_previews_and_unloads_with_real_native_dll() {
     fs::write(dir.join("wechat.lua"), SCRIPT).unwrap();
 
     let mut host = files.start();
+    // 先等真实 DLL 加载、空收件箱发布，避免冷启动耗尽预览的 300 ms 限额。
+    assert!(matches!(next(&host), HostCommand::Upsert(s)
+        if &*s.id.id == "inbox" && s.accent.is_some_and(|c| c.role == Role::Adaptive)));
     for (ch, expected) in [
         ("inbox", "微信通知"),
         ("message", "小林"),

@@ -18,7 +18,8 @@ use island_core::{
     layout::{self, Identity, Layout, Monospace, NodeId, Paint, Slot},
     prefs::{ActionId, PrefsInput, PrefsNode, PrefsPage, SelectValue, SettingValue},
     stage::StageEvent,
-    view::{Color, Key, ViewKind},
+    theme::palette::{Role, SurfaceId},
+    view::{CanvasBrush, CanvasOp, Color, Key, ViewKind},
 };
 use island_script::{PluginEvent, PluginHost, PluginRouter, PrefsSession, UnloadResult, discover};
 use prefs::page as prefs_page;
@@ -93,12 +94,16 @@ fn faces(v: &Layout) -> Vec<u8> {
         .iter()
         .filter_map(|p| match &p.paint {
             Paint::Image(image, _) => {
-                if image.bgra[0] == GRAY {
-                    assert_eq!(&*image.bgra, &[GRAY, GRAY, GRAY, 255]);
-                    assert_eq!(p.rect.width, p.rect.height);
-                    assert_eq!(p.radius, p.rect.width / 2.);
-                }
+                assert_ne!(image.bgra[0], GRAY, "灰色占位圆应使用模板着色");
                 Some(image.bgra[0])
+            }
+            Paint::Template(image, _, tint) => {
+                assert_eq!(&*image.bgra, &[GRAY, GRAY, GRAY, 255]);
+                assert_eq!(tint.role, Role::Adaptive);
+                assert_eq!(tint.themed(None), Color::rgb(0x808080));
+                assert_eq!(p.rect.width, p.rect.height);
+                assert_eq!(p.radius, p.rect.width / 2.);
+                Some(GRAY)
             }
             _ => None,
         })
@@ -215,7 +220,8 @@ fn old_unread_has_no_alert_and_new_comments_are_combined() {
     step(&host, &format!("reply {EMPTY}"));
     let cmds = step(&host, MESSAGE);
     assert!(channels(&cmds).is_empty());
-    assert!(has(&inbox(&cmds), "1 条未读"));
+    let mut overview = inbox(&cmds);
+    assert!(has(&overview, "1 条未读"));
     let activity = inbox_activity(&cmds);
     assert!(activity.active);
     let ViewKind::Pager { open_from, .. } = &activity.views.expanded.bottom.as_ref().unwrap().kind
@@ -223,25 +229,54 @@ fn old_unread_has_no_alert_and_new_comments_are_combined() {
         panic!("没有最近消息")
     };
     let pill = compact(&activity.views, None);
-    let [photo, dot] = pill.primitives.as_slice() else {
-        panic!("收起时只应有头像和红点")
-    };
-    assert!(
-        matches!(dot.paint, Paint::Progress(p) if p.color == Some(Color::SEMANTIC_DESTRUCTIVE))
-    );
-    assert_eq!(dot.rect.right(), photo.rect.right());
-    assert_eq!(dot.rect.y, photo.rect.y);
-    let badge = Key::from("counter");
-    assert_eq!(dot.id, NodeId::Stable(Identity::Key(badge.clone())));
-    assert_eq!(open_from.get(&badge), Some(&Key::from("recent")));
-    assert!(!compact(&activity.views, Some(&inbox(&cmds))).has_elements());
-    // 本人红色 PNG 在首批消息到齐前已加载，三个视图都应使用它。
     let minimal = layout::minimal(&activity.views, None, &Monospace);
-    assert_eq!(faces(&pill), [0]);
-    assert_eq!(faces(&minimal), [0]);
-    assert_eq!(faces(&inbox(&cmds)), [0, GRAY]);
+    let surface = SurfaceId::Destructive;
+    let badge = Key::from("counter");
+    assert_eq!(open_from.get(&badge), Some(&Key::from("recent")));
+    for view in [&pill, &minimal] {
+        let [photo, dot, ring] = view.primitives.as_slice() else {
+            panic!("收起时只应有头像、未读点底面和内环")
+        };
+        // 已下载的本人头像保留原始红色 PNG，即使与未读点同色也不染色。
+        assert!(matches!(&photo.paint, Paint::Image(i, _) if i.bgra.as_ref() == [0, 0, 255, 255]));
+        assert_eq!((photo.rect.width, photo.rect.height), (22., 22.));
+        assert_eq!(dot.paint, Paint::Surface(Color::surface(surface)));
+        assert_eq!(
+            (dot.rect.width, dot.rect.height, dot.radius),
+            (10., 10., 5.)
+        );
+        assert_eq!(dot.rect.right(), photo.rect.right());
+        assert_eq!(dot.rect.y, photo.rect.y);
+        assert_eq!(ring.rect, dot.rect);
+        assert_eq!(ring.id, NodeId::Stable(Identity::Key(badge.clone())));
+        let Paint::Canvas(c) = &ring.paint else {
+            panic!("缺少未读点内环")
+        };
+        assert_eq!((c.width, c.height), (10., 10.));
+        let ink = Color {
+            surface,
+            ..Color::semantic(Role::Primary)
+        };
+        assert!(matches!(&*c.ops, [CanvasOp::Arc {
+            center: (5., 5.), radius: 4., sweep: 360., width: 2., color: CanvasBrush::Solid(color), ..
+        }] if *color == ink));
+    }
+    assert!(!compact(&activity.views, Some(&overview)).has_elements());
+    assert!(!layout::minimal(&activity.views, Some(&overview), &Monospace).has_elements());
+    assert_eq!(faces(&overview), [0, GRAY]);
     step(&host, "face2 403");
-    let mut overview = inbox(&cmds);
+    // 分类计数的数字和底面必须成对，不能沿用卡片的前景。
+    let badge = overview
+        .primitives
+        .iter()
+        .find(|p| matches!(p.paint, Paint::Surface(c) if c == Color::surface(surface)))
+        .expect("缺少未读徽标");
+    assert_eq!(badge.rect.width, 19.);
+    assert!(overview.primitives.iter().any(|p| {
+        p.rect.center() == badge.rect.center()
+            && matches!(&p.paint, Paint::Text(t)
+            if &*t.text.content == "1" && t.text.color == Some(Color::on_surface(surface)))
+    }));
     for kind in ["at", "posts"] {
         click(&host, &overview, kind);
         let empty = step(&host, "absent posts");
@@ -261,6 +296,7 @@ fn old_unread_has_no_alert_and_new_comments_are_combined() {
     click(&host, &inbox(&cmds), "at");
     let rows = inbox(&step(&host, "absent posts"));
     assert!(has(&rows, "冬夜星图") && has(&rows, "1 条未读"));
+    assert!(matches!(&inbox::button(&rows, "comment:123").paint, Paint::Button(b) if b.plain));
     step(&host, "fail-open");
     click(&host, &rows, "comment:123");
     let failed = inbox(&step(&host, "opened"));
@@ -282,7 +318,16 @@ fn old_unread_has_no_alert_and_new_comments_are_combined() {
     let overview = inbox(&step(&host, "absent posts"));
     assert!(has(&overview, "1 条未读"));
     click(&host, &overview, "read");
-    assert!(!inbox_activity(&step(&host, "absent posts")).active);
+    let cleared = step(&host, "absent posts");
+    let activity = inbox_activity(&cleared);
+    assert!(!activity.active);
+    for view in [
+        compact(&activity.views, None),
+        layout::minimal(&activity.views, None, &Monospace),
+    ] {
+        assert_eq!(view.primitives.len(), 1);
+        assert_eq!(view.primitives[0].paint, pill.primitives[0].paint);
+    }
     assert_eq!(host.unload("nodeseek"), UnloadResult::Exited);
 }
 
@@ -292,6 +337,7 @@ fn dismiss_ignores_only_the_displayed_message_without_opening_the_browser() {
     let mut host = f.start();
     let initial = compact(&inbox_activity(&empty_round(&host)).views, None);
     assert_eq!(initial.primitives.len(), 1);
+    assert!(matches!(initial.primitives[0].paint, Paint::Template(..)));
     assert_eq!(faces(&initial), [GRAY]);
     assert!(initial.size.width <= 46.);
     step(&host, "timer 60000");

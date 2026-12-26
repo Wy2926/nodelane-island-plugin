@@ -3,10 +3,10 @@
 @id          nodeseek
 @name        NodeSeek
 @description 每日签到，查看鸡腿和等级，接收提及、回复、私信、系统通知，按板块和关键词监控新帖
-@version     0.2.2
+@version     0.2.4
 @author      NodeLane
 @api         1
-@min_host    0.4.2
+@min_host    0.4.15
 @icon        nodeseek.store/icon.png
 ==/IslandPlugin==
 
@@ -33,11 +33,11 @@ posts = { kind = "alert", label = "关键词新帖", level = "banner" }
 local ns, http, json = require "island.nodeseek", require "island.http", require "island.json"
 local ui, p, prefs = island.ui, require "island.presentation", island.prefs
 local f = require "island.forms"
-local color = p.color
+local C = ui.color
 local kinds = { "at", "reply", "message", "system", "posts" }
 local labels = { at = "@我的", reply = "回复", message = "私信", system = "系统", posts = "新帖" }
 local icons = { reply = "\u{E8BD}", message = "Mail", system = "Bell", posts = "Search" }
-local tints = { at = "#BF99FF", reply = color.positive, message = color.accent, system = color.warning, posts = "#64D2FF" }
+local tints = { at = C.adaptive("#BF99FF"), reply = C.positive, message = C.accent, system = C.warning, posts = C.adaptive("#64D2FF") }
 local cfg, slots, alerts = island.settings, {}, {}
 local portraits_after = 0
 local profile, slot, page, act, state, timer, task, notice, clearing
@@ -122,14 +122,22 @@ end
 local function avatar(s, uid, kind, size)
     if kind == "system" then return category_icon(kind, size) end
     local photo = uid and s.faces[uid]
-    return photo and photo[size] or ui.image(nil, { size = size, corner = size / 2, placeholder = "#808080" })
+    -- 仅占位圆使用模板着色，下载并缓存的头像保留原图。
+    return photo and photo[size] or ui.image(nil, { size = size, corner = size / 2,
+        placeholder = "#808080", rendering = "template", color = C.adaptive("#808080") })
 end
 
+-- 用底面的配套前景描内环，让未读点在同色头像上仍可见。底面不参与命中，分页 Key 留在画布上。
+local unread_dot = ui.zstack { surface = "destructive", frame = { w = 10, h = 10 },
+    ui.canvas(10, 10, function(g)
+        g:arc(5, 5, 4, 0, 360, { width = 2, color = C.text.primary })
+    end, { key = "counter" }),
+}
+
 local function counter(count)
-    return ui.zstack {
-        ui.progress(1, { color = color.destructive,
-            frame = { w = count > 99 and 34 or count > 9 and 26 or 19, h = 19 } }),
-        ui.text(count > 99 and "99+" or tostring(count), { style = "caption", color = color.primary, transition = "numeric" }),
+    -- 数字继承徽标底面的配套前景，不能单独取卡片的主文字色。
+    return ui.zstack { surface = "destructive", frame = { w = count > 99 and 34 or count > 9 and 26 or 19, h = 19 },
+        ui.text(count > 99 and "99+" or tostring(count), { style = "caption", transition = "numeric" }),
     }
 end
 
@@ -150,13 +158,13 @@ local function personal(s, summary)
     return ui.vstack { align = "start", spacing = 2,
         ui.hstack { spacing = 7,
             ui.text(s.name, { key = "member", style = "title" }),
-            ui.text("Lv." .. (s.level or "—"), { style = "caption", color = color.accent, shrink = false }),
+            ui.text("Lv." .. (s.level or "—"), { style = "caption", color = C.accent, shrink = false }),
         },
         ui.hstack { spacing = 9,
-            ui.text("鸡腿 " .. (s.coin or "—"), { style = "label", color = color.warning }),
-            ui.text(sign_status(s), { style = "label", color = s.signed and color.positive or color.secondary }),
+            ui.text("鸡腿 " .. (s.coin or "—"), { style = "label", color = C.warning }),
+            ui.text(sign_status(s), { style = "label", color = s.signed and C.positive or C.text.secondary }),
         },
-        ui.text(summary, { style = "subtitle", color = color.secondary }),
+        ui.text(summary, { style = "subtitle" }),
     }
 end
 
@@ -185,7 +193,7 @@ local function view(s)
                         accessible_name = label .. "，" .. count .. " 条未读" }),
                     count > 0 and ui.vstack { counter(count), ui.spacer() } or nil,
                 },
-                ui.text(label, { style = "subtitle", color = count > 0 and color.primary or color.secondary }),
+                ui.text(label, { style = "subtitle", color = count > 0 and C.text.primary or nil }),
             }
         end
         pages[1] = ui.hstack(categories)
@@ -198,9 +206,9 @@ local function view(s)
             group[#group + 1] = ui.button(ui.hstack { frame = { w = "fill" }, padding = { x = 8 }, spacing = 8,
                 avatar(s, sender(s, row), row.kind, 30),
                 ui.vstack { align = "start", frame = { w = "fill" },
-                    ui.text(title), ui.text(row.title, { style = "caption", color = color.secondary }) },
+                    ui.text(title), ui.text(row.title, { style = "caption", color = C.text.secondary }) },
                 ui.text(labels[row.kind], { style = "caption", color = tints[row.kind], shrink = false }),
-            }, function() open(s, row) end, { key = row.key, frame = { w = "fill", h = 44 },
+            }, function() open(s, row) end, { key = row.key, style = "plain", frame = { w = "fill", h = 44 },
                 accessible_name = "用浏览器打开" .. labels[row.kind] .. "，" .. row.actor })
         end
         pages[#pages + 1] = ui.vstack(group)
@@ -210,9 +218,7 @@ local function view(s)
     -- 展开时整组迁入卡片，避免头像移走后只剩红点。
     local badge = ui.zstack { key = "avatar", align = "end", frame = { w = "fit", h = 22 },
         avatar(s, s.uid, nil, 22),
-        total > 0 and ui.vstack {
-            ui.progress(1, { key = "counter", color = color.destructive, frame = { w = 8, h = 8 } }), ui.spacer(),
-        } or nil,
+        total > 0 and ui.vstack { unread_dot, ui.spacer() } or nil,
     }
     local back = s.focus and ui.button(ui.symbol("ChevronLeft"), function()
         s.focus = nil
@@ -256,7 +262,7 @@ local function alert_view(s, row, n)
     local label = labels[kind] .. (row.floor and (" · " .. row.floor .. " 楼") or "")
     if n > 1 then label = label .. " · 共 " .. n .. " 条" end
     local elapsed = age(row.created_at)
-    local timestamp = elapsed and ui.text(elapsed, { style = "caption", color = color.tertiary, shrink = false })
+    local timestamp = elapsed and ui.text(elapsed, { style = "caption", shrink = false })
     local function ignore()
         -- 只处理合并提醒中展示的这一条，迟到的点击不能撤回同类新提醒。
         if not alerts[kind] or alerts[kind].row ~= row then return end
@@ -268,9 +274,9 @@ local function alert_view(s, row, n)
             trailing = ui.hstack { spacing = 6, ui.text(label, { color = tints[kind] }), timestamp } },
         expanded = { size = "m", leading = avatar(s, uid, kind, 56),
             center = p.titles(row.actor, elapsed and label .. " · " .. elapsed or label),
-            trailing = ui.button(ui.symbol("Dismiss", { size = 14, color = color.secondary }), ignore,
+            trailing = ui.button(ui.symbol("Dismiss", { size = 14 }), ignore,
                 { key = "dismiss", accessible_name = "忽略这条消息" }),
-            bottom = ui.text(row.title, { style = "subtitle", color = color.primary, lines = 2 }) },
+            bottom = ui.text(row.title, { style = "subtitle", color = C.text.primary, lines = 2 }) },
     }
 end
 
@@ -282,7 +288,7 @@ island.preview(function(r)
         for _, kind in ipairs(kinds) do
             s.rows[#s.rows + 1] = { actor = "夏日微风", title = examples[kind], kind = kind, key = kind .. ":1", unread = true }
         end
-        return { view = view(s), accent = color.accent }
+        return { view = view(s), accent = C.accent }
     end
     local kind = r.channel
     if examples[kind] then
@@ -445,7 +451,7 @@ function publish()
     if not state then return end
     if act then act:set { account = state }
     else
-        act = island.activity { id = "inbox", channel = "inbox", accent = color.accent, priority = 35,
+        act = island.activity { id = "inbox", channel = "inbox", accent = C.accent, priority = 35,
             state = { account = state }, view = function(v) return view(v.account) end }
     end
     portraits(state)
@@ -560,14 +566,14 @@ local function suspend(reason, message)
     local status = reason == "verify" and "需验证" or reason == "login" and "需重新登录" or "需登录"
     local detail = reason == "verify" and "请完成网站验证" or reason == "login" and "请重新登录"
         or "请登录并同步"
-    act = island.activity { id = "inbox", channel = "inbox", accent = color.warning, priority = 35,
+    act = island.activity { id = "inbox", channel = "inbox", accent = C.warning, priority = 35,
         view = function()
-            local warning = ui.symbol("Warning", { size = 18, color = color.warning })
+            local warning = ui.symbol("Warning", { size = 18, color = C.warning })
             return {
                 compact = { leading = ui.hstack { frame = { w = "fit" }, spacing = 6, warning, ui.text(status) } },
                 minimal = warning,
                 expanded = { size = "m", leading = warning, center = p.titles("同步已暂停", detail),
-                    bottom = ui.text("右键打开插件设置，进入「社区消息」", { lines = 2, color = color.secondary }) },
+                    bottom = ui.text("右键打开插件设置，进入「社区消息」", { lines = 2, color = C.text.secondary }) },
             }
         end }
     show_page()

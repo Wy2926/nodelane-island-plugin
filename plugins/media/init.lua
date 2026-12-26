@@ -3,10 +3,10 @@
 @id          media
 @name        正在播放
 @description 系统媒体播控、音量与同步歌词
-@version     0.10.5
+@version     0.10.6
 @author      NodeLane
 @api         1
-@min_host    0.4.7
+@min_host    0.4.15
 @icon        media.store/icon.png
 @tags        影音 音乐 播控 歌词
 ==/IslandPlugin==
@@ -345,7 +345,7 @@ local function refresh(reason)
     if not act or accent ~= cfg.accent then
         accent = cfg.accent
         act = island.activity {
-            id = activity_id, channel = "playback", priority = 70, accent = accent,
+            id = activity_id, channel = "playback", priority = 70, accent = island.ui.color.adaptive(accent),
             state = s, view = view,
         }
     else
@@ -425,7 +425,7 @@ island.preview(function(request)
     }
     prepare(track)
     track.images = cover.decode("media.store/coast.jpg", track.themed)
-    return { view = view(track), accent = cfg.accent }
+    return { view = view(track), accent = island.ui.color.adaptive(cfg.accent) }
 end)
 
 island.on("presentation", function(id, mode)

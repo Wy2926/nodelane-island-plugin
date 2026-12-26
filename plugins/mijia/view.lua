@@ -1,6 +1,7 @@
-local ui, p = island.ui, island.prefs
-local accent, muted, warm, blue = "#52E0BB", "#ADC0C4", "#FFBD72", "#73BEFF"
-local view = { accent = accent }
+local ui, p, C = island.ui, island.prefs, island.ui.color
+local accent, warm, blue = "#52E0BB", "#FFBD72", "#73BEFF"
+local muted = C.text.secondary
+local view = { accent = C.adaptive(accent) }
 
 -- 两个入口共用同一组能力和电源依赖。独立分区的温度不能跟随另一侧开关。
 local switches = { { "power", "电源" }, { "leftPower", "左侧电源" }, { "rightPower", "右侧电源" } }
@@ -162,7 +163,9 @@ local function badge(d, photo)
         or (kind == "router" or kind == "air-conditioner" or kind == "fan") and blue or accent
     local image = photo and photo.image
     if not image and not glyphs[kind] then
-        glyphs[kind] = ui.image("mijia.store/icons/" .. kind .. ".png", { size = 29, fit = "contain" })
+        glyphs[kind] = ui.image("mijia.store/icons/" .. kind .. ".png", {
+            size = 29, fit = "contain", rendering = "template", color = C.icon,
+        })
     end
     return ui.zstack { shrink = false, ui.canvas(40, 40, function(g)
         g:rect(0, 0, 40, 40, { corner = 10, color = image and "#F3F6F7" or color .. "38" })
@@ -172,11 +175,12 @@ end
 local function device(d, card, busy, change, height, photo)
     local c = card or {}
     local values = metrics(c)
-    local icon, color = badge(d, photo)
+    local icon, seed = badge(d, photo)
+    local color = C.adaptive(seed)
     local header = { spacing = 12, icon,
         ui.vstack { align = "start", spacing = 4, frame = { w = "fill" },
             ui.text(d.name, { style = "title" }),
-            ui.text(d.room .. " · " .. status(d, card, values), { style = "caption", color = c.locked and warm or muted }),
+            ui.text(d.room .. " · " .. status(d, card, values), { style = "caption", color = c.locked and C.warning or muted }),
         } }
     local rows = { key = "device:" .. d.id, spacing = math.min(20, 8 + (height - 240) / 6) }
     local buttons = { spacing = 10 }
@@ -207,7 +211,7 @@ local function device(d, card, busy, change, height, photo)
             local strip = { spacing = 8 }
             for i, v in ipairs(values) do
                 strip[i] = ui.vstack { spacing = 5, frame = { w = "fill" },
-                    ui.text(v[2], { style = "metric", color = v[3] or color }),
+                    ui.text(v[2], { style = "metric", color = v[3] and C.adaptive(v[3]) or color }),
                     ui.text(v[1], { style = "caption", color = muted }) }
             end
             rows[1] = ui.hstack(strip)
@@ -241,9 +245,9 @@ local function tile(s, d, width, height, page, change, show)
     local values, power = metrics(c), c and c.power
     local roomy = height >= 100
     local small = width < 210
-    local image, color = badge(d, s.photos[d.id])
+    local image, seed = badge(d, s.photos[d.id])
     local on = d.online and (not power or power.value)
-    if not on then color = muted end
+    local color = on and C.adaptive(seed) or muted
     local pad = small and 8 or 12
     local info = { align = "start", spacing = 4, frame = { w = "fill" },
         ui.text(d.name, { style = small and "label" or "title", scroll = { mode = "bounce", delay_ms = 900 } }),
@@ -254,7 +258,7 @@ local function tile(s, d, width, height, page, change, show)
         not quick and not small and ui.symbol("ChevronRight", { size = 13, color = muted }) or nil }
     local header = { spacing = 4, frame = { w = "fill" },
         ui.button(content, function() show(d.id, page) end, { key = "details:" .. d.id,
-            frame = { w = "fill", h = 44 }, accent = "#00000000",
+            frame = { w = "fill", h = 44 }, style = "plain",
             accessible_name = d.room .. " " .. d.name .. "，查看详情" }) }
     if quick then
         header[2] = ui.toggle(power.value, function(v) change(d.id, "power", v) end,
@@ -267,13 +271,13 @@ local function tile(s, d, width, height, page, change, show)
             rows[2] = adjust("brightness:" .. d.id, "", c.brightness, "%", color,
                 function(v) change(d.id, "brightness", v) end)
         else
-            rows[2] = ui.text(summary(d, c, values), { style = "caption", color = c and c.locked and warm or color,
+            rows[2] = ui.text(summary(d, c, values), { style = "caption", color = c and c.locked and C.warning or color,
                 scroll = { mode = "bounce", delay_ms = 800, end_delay_ms = 800 } })
         end
     end
     return ui.zstack { key = "tile:" .. d.id, frame = { w = "fill", h = height },
         ui.canvas(width, height, function(g)
-            local tint = g:linear_gradient(0, 0, width, height, { { 0, color .. (on and "24" or "10") }, { 1, "#FFFFFF0D" } })
+            local tint = g:linear_gradient(0, 0, width, height, { { 0, on and seed .. "24" or "#ADC0C410" }, { 1, "#FFFFFF0D" } })
             g:rect(0, 0, width, height, { corner = 16, color = tint })
         end, { frame = { w = "fill", h = height } }), ui.vstack(rows) }
 end
@@ -310,7 +314,7 @@ local function grid(s, change, show)
 end
 
 function view.island(s, refresh, change, show)
-    local icon = ui.symbol("\u{E80F}", { key = "home", color = accent })
+    local icon = ui.symbol("\u{E80F}", { key = "home", color = view.accent })
     local n = #s.pins
     local hint = s.error or (s.busy and (s.busy == "write" and "正在核对设备状态…" or "正在同步…"))
         or (not s.account.slot and "打开设置，用米家 App 扫码登录")
@@ -335,16 +339,16 @@ function view.island(s, refresh, change, show)
             background = ui.canvas(s.width, s.height, function(g)
                 local tint = g:linear_gradient(0, 0, s.width, s.height, { { 0, "#12362F" }, { 0.66, "#0D171C" }, { 1, "#0B1118" } })
                 g:rect(0, 0, s.width, s.height, { color = tint })
-                g:rect(20, 65, s.width - 40, 1, { color = "#FFFFFF19" })
+                g:rect(20, 65, s.width - 40, 1, { color = C.divider })
             end),
             leading = back or icon, trailing = actions,
             center = ui.vstack { align = "start", spacing = 3,
                 ui.text(s.title or "米家", { style = "title" }),
-                ui.text(hint, { style = "caption", color = s.error and warm or muted }),
+                ui.text(hint, { style = "caption", color = s.error and C.warning or muted }),
             },
             bottom = detail and device(detail, s.cards[detail.id], s.busy, change, s.height, s.photos[detail.id])
                 or n > 0 and grid(s, change, show) or ui.button(ui.text(s.account.slot and "管理常用设备" or "前往扫码登录"),
-                settings, { key = "setup", accent = accent, disabled = s.busy ~= nil }),
+                settings, { key = "setup", accent = view.accent, disabled = s.busy ~= nil }),
         },
     }
 end
@@ -366,7 +370,7 @@ function view.preview(s)
             fan = { power = { value = false, writable = true }, speed = { value = 2 } },
         },
     }
-    return { view = view.island(sample, noop, noop, noop), accent = accent }
+    return { view = view.island(sample, noop, noop, noop), accent = view.accent }
 end
 
 return view

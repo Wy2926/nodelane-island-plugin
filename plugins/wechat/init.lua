@@ -3,10 +3,10 @@
 @id          wechat
 @name        微信消息
 @description 通过 UI Automation 读取微信 4.x 会话未读消息，分类提醒并支持点按直达或唤醒微信
-@version     0.1.23
+@version     0.1.25
 @author      NodeLane
 @api         1
-@min_host    0.4.2
+@min_host    0.4.15
 @icon        wechat.store/icon.png
 @tags        消息 微信
 ==/IslandPlugin==
@@ -35,7 +35,7 @@ local wechat = require "island.wechat"
 local ui = island.ui
 local p = require "island.presentation"
 local icon = "wechat.store/icon.png"
-local blue, green = "#73CBFF", "#07C160"
+local blue, green = ui.color.adaptive("#73CBFF"), ui.color.adaptive("#07C160")
 
 local function images(source)
   local function image(size)
@@ -194,7 +194,7 @@ local function entry(row)
   if row.activate then
     content = ui.button(content, function()
       if row.activate() then ignore() end
-    end, { key = "open:" .. row.id, accessible_name = "打开 " .. name, frame = { w = "fill", h = 44 } })
+    end, { key = "open:" .. row.id, style = "plain", accessible_name = "打开 " .. name, frame = { w = "fill", h = 44 } })
   end
   return ui.hstack {
     frame = { w = "fill", h = 44 }, spacing = 8, content,
@@ -206,7 +206,12 @@ end
 local plain_icon = ui.zstack { key = "source", align = "end", frame = { w = "fit" }, wx.small }
 local badge = ui.zstack {
   key = "source", align = "end", frame = { w = "fit" }, wx.small,
-  ui.progress(1, { color = p.color.destructive, frame = { w = 8, h = 8 } }),
+  -- 用底面的配套前景描内环，隔开原图和直径 6 DIP 的实心圆。
+  ui.zstack { surface = "destructive", frame = { w = 10, h = 10 },
+    ui.canvas(10, 10, function(g)
+      g:arc(5, 5, 4, 0, 360, { width = 2, color = ui.color.text.primary })
+    end),
+  },
 }
 
 local function inbox_view(s)

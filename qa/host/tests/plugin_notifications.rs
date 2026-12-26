@@ -23,6 +23,8 @@ use island_core::{
     layout::{Layout, Paint},
     prefs::{ActionId, PrefsNode, PrefsTone},
     stage::StageEvent,
+    theme::palette::Role,
+    view::Color,
 };
 use island_script::{
     HostAction, PluginEvent, PluginHost, PluginRouter, PrefsSession, SettingsUpdate, UnloadResult,
@@ -600,6 +602,7 @@ fn notifications_plugin_triages_coalesces_backfills_icons_and_syncs_inbox() {
     let inbox_exp = expanded(&inbox_snap.views);
     assert!(has_text(&inbox_exp, "1 条待处理") && has_text(&inbox_exp, "1 条@我"));
     assert!(has_text(&inbox_exp, "林工") && has_text(&inbox_exp, "@我"));
+    assert!(matches!(&button(&inbox_exp, "open:fg1").paint, Paint::Button(b) if b.plain));
 
     // 4. 异步应用图标回填：Slack 图标解析完成后自动刷新在途合并横幅为真实图像
     let icon_cmds = step(&host, "resolve_slack_icon");
@@ -674,6 +677,11 @@ fn notifications_plugin_triages_coalesces_backfills_icons_and_syncs_inbox() {
     };
     let otp2_list = expanded(&with_otp2.views);
     assert!(has_text(&otp2_list, "1 个验证码") && has_text(&otp2_list, "615204"));
+    // 没有应用图标时，只给原色拼接徽标透明度，图标前景保留自适应角色。
+    assert!(otp2_list.primitives.iter().any(|p| {
+        matches!(&p.paint, Paint::Symbol(s) if s.badge == Some(Color::rgba(0x58E1C230))
+            && s.color == Some(Color { role: Role::Adaptive, ..Color::rgb(0x58E1C2) }))
+    }));
     // 在收件箱列表行直接一键复制 otp2
     button(&otp2_list, "copy:otp2");
     click(&host, &otp2_list, "copy:otp2");

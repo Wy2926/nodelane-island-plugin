@@ -174,7 +174,7 @@ function M.create_mount(hooks)
           children = {
             prefs.island_preview {
               id = "live_island_preview",
-              accent = skins.accent(snap, cfg),
+              accent = island.ui.color.adaptive(skins.accent(snap, cfg)),
               view = views.activity_view(st, cfg, nil, true),
             },
             prefs.summary_strip {
@@ -328,7 +328,7 @@ function M.create_mount(hooks)
       local preview_state = hooks.current_state()
       skin_children[#skin_children + 1] = prefs.island_preview {
         id = "skin_island_preview",
-        accent = skins.accent(preview_state.snap, preview_cfg),
+        accent = island.ui.color.adaptive(skins.accent(preview_state.snap, preview_cfg)),
         view = views.activity_view(preview_state, preview_cfg, nil, true),
       }
     end

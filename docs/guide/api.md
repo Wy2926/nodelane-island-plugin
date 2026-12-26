@@ -8,6 +8,7 @@
 | --- | --- |
 | 发布内容、监听事件、读写设置 | 宿主全局表 `island` |
 | 组合桌面内容 | `island.ui` 或 `require "island.presentation"` |
+| 适配和定制桌面主题 | `island.ui.color`、`island.theme`（自适应契约从 `0.4.15` 起），见[插件界面与主题适配](theming.md) |
 | 从岛上打开本插件设置 | 在控件操作或提醒的 `on_click` 回调中调用 `island.open_settings()`（`@min_host 0.4.2`） |
 | 编辑偏好 | `island.prefs` 或 `require "island.forms"` |
 | 接收指定应用的新系统通知 | `island.notifications.watch`（`0.4.1` 起）；`0.4.2` 增加 `item.avatar`、`item.has_inline_image`，具体来源可用 `default_enabled`、`activation_keys` 和 `activation_origins` 声明默认接收、分类标记和原通知点击入口 |

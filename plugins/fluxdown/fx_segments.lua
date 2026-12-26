@@ -27,7 +27,7 @@ function M.finish(row)
   else row.done=max(row.done,covered) end
 end
 
--- 索引只有分段进度，浅色表示这个位置近期确实写入过数据，不推测连接数。
+-- 索引只有分段进度，只标记近期确实写入过数据的分段，不推测连接数。
 function M.mark_motion(row,old,ms)
   if row.status~=1 or not row.parts or not old or old.status~=1 or not old.parts
       or row.epoch~=old.epoch or row.total~=old.total then return end
@@ -76,32 +76,34 @@ function M.project(row,width)
   return filled,active,split
 end
 
-function M.bar(ui,row,width,height,color)
+function M.bar(ui,row,width,height,seed,track)
   local filled,active,split=M.project(row,width)
-  local function alpha(x)
-    if split[x] then return 0 end
-    local v=filled[x] or 0
-    if active[x] then v=v+(1-v)*0.4 end
-    return floor(255*v+0.5)
-  end
+  local ink=ui.color.adaptive(seed,{usage="series"})
   return ui.canvas(width,height,function(g)
     local radius=height/2
-    g:rect(0,0,width,height,{color="#343B45",corner=radius})
-    local left,level=0,alpha(0)
-    for x=1,width do
-      local next_level=x==width and -1 or alpha(x)
-      if next_level~=level then
-        if level>0 then
-          local ink=level==255 and color or color..string.format("%02X",level)
-          if left==0 or x==width then
-            g:clip(left,0,x-left,height,function(clip)
-              clip:rect(0,0,width,height,{color=ink,corner=radius})
-            end)
-          else
-            g:rect(left,0,x-left,height,{color=ink})
-          end
+    g:rect(0,0,width,height,{color=track,corner=radius})
+    -- 合并连续满列，末列按实际覆盖宽度绘制；多走一列收尾。
+    local left,marker
+    for x=0,width do
+      local v=not split[x] and filled[x] or 0
+      if v>0 then left=left or x end
+      if left and v<1 then
+        local right=x+v
+        if left==0 or right==width then
+          g:clip(left,0,right-left,height,function(clip)
+            clip:rect(0,0,width,height,{color=ink,corner=radius})
+          end)
+        else
+          g:rect(left,0,right-left,height,{color=ink})
         end
-        left,level=x,next_level
+        left=nil
+      end
+      -- 主题可强制 series 不透明，活动段尚未下载的部分只画居中细线。
+      if active[x] and not split[x] and v<1 then
+        marker=marker or x+v
+      elseif marker then
+        g:rect(marker,radius-1,x-marker,2,{color=ink,corner=1})
+        marker=nil
       end
     end
   end,{key="bar:"..row.id,transition="none",frame={w="fill",h=height}})

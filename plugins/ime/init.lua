@@ -3,10 +3,10 @@
 @id          ime
 @name        输入法指示
 @description 在灵动岛查看和切换中英、大小写、全半角与标点，自选显示顺序、符号和配色
-@version     0.2.5
+@version     0.2.6
 @author      NodeLane
 @api         1
-@min_host    0.4.2
+@min_host    0.4.15
 @icon        ime.store/icon.png
 @tags        效率 系统 输入法 键盘
 ==/IslandPlugin==
@@ -203,11 +203,12 @@ level = "peek"
 local ime = require "island.ime"
 local p = require "island.presentation"
 local ui, cfg, prefs = island.ui, island.settings, island.prefs
-local color = p.color
+local C = ui.color
 
 local act, baseline
 local alerts = {}
 
+-- 状态比较、设置和装饰透明度都使用原色字符串，仅在构建视图时创建颜色引用。
 local function with_alpha(hex, ratio)
   local alpha = (#hex >= 9 and tonumber(hex:sub(8, 9), 16)) or 255
   return hex:sub(1, 7) .. string.format("%02X", math.floor(alpha * ratio + 0.5))
@@ -286,7 +287,7 @@ local function wide(tag)
   return #tag > 2 and two_chars(tag)
 end
 
-local function mode_badge(s)
+local function mode_badge(s, tint)
   return ui.zstack {
     key = "mode_badge",
     frame = { w = 48, h = 48 },
@@ -296,11 +297,11 @@ local function mode_badge(s)
       })
       g:rect(0, 0, 48, 48, { corner = 14, color = fill })
       if s.caps_lock then
-        g:rect(32, 32, 14, 14, { corner = 7, color = color.background })
-        g:rect(34, 34, 10, 10, { corner = 5, color = s.settings.caps_color })
+        g:rect(32, 32, 14, 14, { corner = 7, color = C.divider })
+        g:rect(34, 34, 10, 10, { corner = 5, color = C.adaptive(s.settings.caps_color, { usage = "icon" }) })
       end
     end),
-    ui.text(s.mode_tag, { style = wide(s.mode_tag) and "title" or "kpi", color = s.mode_tint }),
+    ui.text(s.mode_tag, { style = wide(s.mode_tag) and "title" or "kpi", color = tint }),
   }
 end
 
@@ -333,14 +334,15 @@ local function indicator(item, style, format, dot)
   local w = narrow and 22 or item.width
   if style == "keycap" then w = math.max(w, 22) end
   local h = stacked and 12 or 22
-  local ink = item.tint
+  local ink, seed = item.ink, item.seed
   local layers = { key = item.key, frame = { w = w, h = h } }
   if style == "keycap" or style == "line" then
     layers[1] = ui.canvas(w, h, function(g)
       if style == "keycap" then
-        g:rect(0, 1, w, 20, { corner = 6, color = with_alpha(ink, 0.20) })
+        g:rect(0, 1, w, 20, { corner = 6, color = seed and with_alpha(seed, 0.20) or p.color.surface })
       else
-        g:rect(w / 2 - 4, 19.5, 8, 1.5, { corner = 0.75, color = ink })
+        local line = seed and C.adaptive(seed, { usage = "stroke" }) or ink
+        g:rect(w / 2 - 4, 19.5, 8, 1.5, { corner = 0.75, color = line })
       end
     end)
   end
@@ -361,8 +363,8 @@ local function indicator(item, style, format, dot)
   end
   if dot then
     layers[#layers + 1] = ui.canvas(w, h, function(g)
-      g:rect(w - 6, h - 6, 6, 6, { corner = 3, color = color.background })
-      g:rect(w - 5, h - 5, 4, 4, { corner = 2, color = dot })
+      g:rect(w - 6, h - 6, 6, 6, { corner = 3, color = C.divider })
+      g:rect(w - 5, h - 5, 4, 4, { corner = 2, color = C.adaptive(dot, { usage = "icon" }) })
     end)
   end
   return ui.zstack(layers)
@@ -371,18 +373,20 @@ end
 local function compact_views(s)
   local c = s.settings
   local available = {}
-  local function add(id, key, on, a, b, short, tint, symbol)
+  local function add(id, key, on, a, b, short, seed, symbol)
     -- 为两种状态预留同样宽度，切换时相邻项不跳动。
     local width = 16
     if not symbol and (two_chars(a) or two_chars(b)) then width = (wide(a) or wide(b)) and 27 or 22 end
+    local ink = seed and C.adaptive(seed, { usage = symbol and "icon" or "text" })
+        or (id == "caps" and C.text.primary or C.text.secondary)
     available[id] = { key = key, on = on, tag = on and a or b, short = short,
-      tint = tint or color.secondary, width = width, symbol = symbol }
+      ink = ink, seed = seed, width = width, symbol = symbol }
   end
   local zh, en = mode_tags(c)
   add("mode", "mode_badge", s.chinese, zh, en, s.chinese and "中" or "英", s.mode_tint)
   if not c.only_caps_on or s.caps_lock then
     add("caps", "caps_badge", s.caps_lock, c.upper_tag, c.lower_tag,
-      s.caps_lock and "A" or "a", s.caps_lock and c.caps_color or color.primary)
+      s.caps_lock and "A" or "a", s.caps_lock and c.caps_color)
   end
   -- 无转换上下文时返回的两个 false 不代表半角和英文标点。
   if s.shape_available then
@@ -400,7 +404,7 @@ local function compact_views(s)
   end
   if #visible == 0 then
     -- 保留展开入口，不用已关闭的项目冒充当前状态。
-    local icon = ui.symbol("Edit", { key = "mode_badge", size = 16, color = color.secondary })
+    local icon = ui.symbol("Edit", { key = "mode_badge", size = 16, color = C.text.secondary })
     return { leading = ui.hstack { frame = { w = "fit" }, icon }, vertical = icon }, icon
   end
 
@@ -447,6 +451,7 @@ local on_toggle_punct = toggle_action(ime.toggle_punctuation)
 
 local function status_views(s)
   local compact, minimal = compact_views(s)
+  local mode = C.adaptive(s.mode_tint)
   local can_mode, can_punct = s.controllable, s.convertible and s.chinese
   return {
     active = s.caps_lock,
@@ -454,15 +459,15 @@ local function status_views(s)
     minimal = minimal,
     expanded = {
       size = "l",
-      leading = mode_badge(s),
+      leading = mode_badge(s, mode),
       center = p.titles(s.title, s.sub),
       trailing = ui.hstack {
         spacing = 4,
         align = "center",
-        ui.button(ui.symbol("Globe", { size = 15, color = color.secondary }), function()
+        ui.button(ui.symbol("Globe", { size = 15, color = C.text.secondary }), function()
           if not ime.open_settings() then island.log.warn("open_settings failed") end
         end, { key = "sys_ime", accessible_name = "打开系统语言与输入法设置", frame = { w = 34, h = 34 } }),
-        ui.button(ui.symbol("Settings", { size = 15, color = color.secondary }),
+        ui.button(ui.symbol("Settings", { size = 15, color = C.text.secondary }),
           function() island.open_settings() end,
           { key = "plugin_prefs", accessible_name = "打开输入法指示设置", frame = { w = 34, h = 34 } }),
       },
@@ -473,7 +478,7 @@ local function status_views(s)
             key = "toggle_mode",
             label = s.chinese and "中文输入" or "英文输入",
             selected = s.chinese,
-            accent = s.chinese and s.mode_tint or nil,
+            accent = s.chinese and mode or nil,
             disabled = not can_mode,
             on_click = can_mode and on_toggle_mode or nil,
             accessible_name = "切换中英文输入模式",
@@ -483,7 +488,7 @@ local function status_views(s)
             icon = s.caps_lock and "Lock" or "Unlock",
             label = s.caps_lock and "大写已锁" or "小写输入",
             selected = s.caps_lock,
-            accent = s.caps_lock and s.settings.caps_color or nil,
+            accent = s.caps_lock and C.adaptive(s.settings.caps_color) or nil,
             on_click = on_toggle_caps,
             accessible_name = "切换 Caps Lock 大小写锁定",
           },
@@ -493,7 +498,7 @@ local function status_views(s)
             key = "toggle_shape",
             label = not s.shape_available and "全半角未启用" or (s.full_shape and "全角字符" or "半角字符"),
             selected = s.full_shape,
-            accent = s.full_shape and s.mode_tint or nil,
+            accent = s.full_shape and mode or nil,
             disabled = not s.shape_controllable,
             on_click = s.shape_controllable and on_toggle_shape or nil,
             accessible_name = "切换全角与半角字符",
@@ -502,7 +507,7 @@ local function status_views(s)
             key = "toggle_punct",
             label = s.chinese_punctuation and "中文标点" or "英文标点",
             selected = s.chinese_punctuation,
-            accent = s.chinese_punctuation and s.mode_tint or nil,
+            accent = s.chinese_punctuation and mode or nil,
             disabled = not can_punct,
             on_click = can_punct and on_toggle_punct or nil,
             accessible_name = "切换中文与英文标点",
@@ -513,17 +518,20 @@ local function status_views(s)
   }
 end
 
-local function peek_alert(icon, tint, title, subtitle, tag, key)
-  return p.alert {
+local function peek_alert(icon, seed, title, subtitle, tag, key)
+  local tint = seed and C.adaptive(seed) or C.text.secondary
+  return { accent = tint, view = p.alert {
     size = "s",
     icon = icon,
     color = tint,
+    -- 关闭态的辅助色由主题决定；徽标底仍取半透明原色，避免底和图标继承同一前景。
+    background = with_alpha(seed or p.color.secondary, 0.20),
     compact_title = true,
     title = title,
     subtitle = subtitle,
     status = ui.text(tag, { key = key, style = "metric", color = tint }),
     trailing = ui.text(tag, { key = key, style = "kpi", color = tint }),
-  }
+  } }
 end
 
 local function mode_alert_views(s, switched)
@@ -535,10 +543,9 @@ end
 
 local function caps_alert_views(s)
   local on = s.caps_lock
-  local tint = on and s.settings.caps_color or color.secondary
   return peek_alert(
     on and "Lock" or "Unlock",
-    tint,
+    on and s.settings.caps_color,
     on and "大写锁定已开启" or "大写锁定已关闭",
     on and "输入字母将保持大写 A–Z" or "已恢复正常小写输入 a–z",
     on and s.settings.upper_tag or s.settings.lower_tag,
@@ -549,18 +556,17 @@ end
 local function shape_alert_views(s)
   local c, full = s.settings, s.full_shape
   local tag = c.shape_icon and (full and "●" or "◐") or (full and c.full_tag or c.half_tag)
-  return peek_alert("Edit", full and c.shape_color or color.secondary,
+  return peek_alert("Edit", full and c.shape_color,
     full and "已切换到全角" or "已切换到半角", s.name, tag, "shape_val")
 end
 
-local function publish_alert(id, view, accent)
+local function publish_alert(id, spec)
   if alerts[id] then
-    alerts[id]:update { view = view, accent = accent }
+    alerts[id]:update(spec)
   else
-    alerts[id] = island.alert {
-      id = id, channel = id, view = view, accent = accent,
-      on_end = function() alerts[id] = nil end,
-    }
+    spec.id, spec.channel = id, id
+    spec.on_end = function() alerts[id] = nil end
+    alerts[id] = island.alert(spec)
   end
 end
 
@@ -570,7 +576,7 @@ sync_activity = function(raw)
   if not prev or prev.accent ~= state.accent then
     act = island.activity {
       id = "status", channel = "status", priority = 65,
-      accent = state.accent, state = state, view = status_views,
+      accent = C.adaptive(state.accent), state = state, view = status_views,
     }
   elseif state_changed(prev, state) then
     act:set(state)
@@ -586,17 +592,17 @@ local function refresh(notify)
 
   if not notify or not prev then return end
   if snap.caps_lock ~= prev.caps_lock then
-    publish_alert("caps", caps_alert_views(state), snap.caps_lock and cfg.caps_color or color.secondary)
+    publish_alert("caps", caps_alert_views(state))
   end
   if snap.window ~= prev.window and not cfg.alert_on_window_change then return end
   -- 同一布局的两个输入法都可能处在中文模式；切换时合并提示，不把新输入法的宽度当成按键。
   local switched = snap.source_id ~= prev.source_id
   if switched or snap.chinese ~= prev.chinese then
-    publish_alert("mode", mode_alert_views(state, switched), state.mode_tint)
+    publish_alert("mode", mode_alert_views(state, switched))
   end
   if not switched and snap.shape_available and prev.shape_available
       and snap.full_shape ~= prev.full_shape then
-    publish_alert("shape", shape_alert_views(state), snap.full_shape and cfg.shape_color or color.secondary)
+    publish_alert("shape", shape_alert_views(state))
   end
 end
 
@@ -612,13 +618,13 @@ end
 island.preview(function(request)
   local sample = sample_state(cfg, request.channel == "caps" or request.channel == "shape")
   if request.kind == "activity" and request.channel == "status" then
-    return { view = status_views(sample), accent = sample.accent }
+    return { view = status_views(sample), accent = C.adaptive(sample.accent) }
   elseif request.kind == "alert" and request.channel == "mode" then
-    return { view = mode_alert_views(sample), accent = sample.mode_tint }
+    return mode_alert_views(sample)
   elseif request.kind == "alert" and request.channel == "caps" then
-    return { view = caps_alert_views(sample), accent = cfg.caps_color }
+    return caps_alert_views(sample)
   elseif request.kind == "alert" and request.channel == "shape" then
-    return { view = shape_alert_views(sample), accent = cfg.shape_color }
+    return shape_alert_views(sample)
   end
 end)
 
@@ -683,7 +689,7 @@ island.preferences { mount = function(ctx)
       local c = ctx.settings
       -- 两组互补示例覆盖每种标签，不读取或切换前台窗口的输入法。
       local sample = sample_state(c, state.alternate)
-      local preview = prefs.island_preview { id = "preview", view = status_views(sample), accent = sample.accent }
+      local preview = prefs.island_preview { id = "preview", view = status_views(sample), accent = C.adaptive(sample.accent) }
       local function preview_section(content)
         return prefs.section {
           title = "效果预览",

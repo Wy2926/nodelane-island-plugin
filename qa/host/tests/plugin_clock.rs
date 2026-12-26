@@ -24,7 +24,8 @@ use island_core::{
     layout::{self, CompactKind, Identity, Layout, Monospace, NodeId, Paint, Slot, ViewPath},
     prefs::{PrefsInput, PrefsNode, PrefsPage, SelectStyle, SettingType, SettingValue as V},
     stage::{PageChange, StageEvent},
-    view::{Color, ViewKind},
+    theme::palette::{Role, Usage},
+    view::{CanvasBrush, CanvasOp, Color, ViewKind},
 };
 use island_script::{PluginEvent, PluginHost, UnloadResult, discover, package};
 use std::fs;
@@ -248,6 +249,13 @@ fn background_key(s: &ActivitySnapshot) -> Option<String> {
     Some(view.common.key.as_ref()?.0.to_string())
 }
 
+fn clock_accent(rgb: u32) -> Option<Color> {
+    Some(Color {
+        role: Role::Adaptive,
+        ..Color::rgb(rgb)
+    })
+}
+
 fn background_ops(s: &ActivitySnapshot) -> usize {
     match &s
         .views
@@ -257,7 +265,14 @@ fn background_ops(s: &ActivitySnapshot) -> usize {
         .expect("missing backdrop")
         .kind
     {
-        ViewKind::Canvas(c) => c.ops.len(),
+        ViewKind::Canvas(c) => {
+            // 节日光晕按原色与透明度合成，不把前景适配规则套在装饰渐变上。
+            assert!(
+                matches!(&c.ops[0], CanvasOp::Rect { color: CanvasBrush::Gradient(g), .. }
+                if g.stops.iter().all(|(_, ink)| ink.role == Role::Raw))
+            );
+            c.ops.len()
+        }
         other => panic!("expected canvas backdrop, got {other:?}"),
     }
 }
@@ -499,6 +514,11 @@ fn home_clickable_dual_calendars_and_second_page_festival_countdown() {
     assert!(has_text(&exp, "平安夜"));
     assert!(has_text(&exp, "圣诞节"));
     assert!(has_text(&exp, "元旦"));
+    assert!(matches!(&button(&exp, "1月1日 元旦").paint, Paint::Button(b) if b.plain && b.bounds));
+    assert!(exp.primitives.iter().any(|p| matches!(&p.paint,
+        Paint::Canvas(c) if c.ops.iter().any(|op| matches!(op, CanvasOp::Path {
+            color: CanvasBrush::Solid(ink), closed: true, fill: false, ..
+        } if ink.role == Role::Adaptive && ink.usage == Usage::Stroke && ink.themed(None) == Color::rgb(0x5AC8FA))))));
 
     // 点击日历格子「1月1日 元旦」，锁定选中并展示农历、法定休假时长与距今天数
     click(&host, &exp, "1月1日 元旦");
@@ -548,6 +568,12 @@ fn home_clickable_dual_calendars_and_second_page_festival_countdown() {
     let m_snap = next_upsert(&host);
     let m_exp = expanded(&m_snap);
     assert!(has_text(&m_exp, "2026.12"));
+    assert!(
+        matches!(&button(&m_exp, "12月22日 冬至").paint, Paint::Button(b) if b.plain && b.bounds)
+    );
+    assert!(m_exp.primitives.iter().any(|p| p.path.slot == Slot::Leading
+        && matches!(&p.paint, Paint::Text(t) if t.text.content.as_ref() == "19"
+            && t.text.color.is_some_and(|c| c.role == Role::Fixed && c.themed(None) == Color::TEXT_PRIMARY))));
     let m_prev_rect = button(&m_exp, "上一个月").rect;
     let m_next_rect = button(&m_exp, "下一个月").rect;
     click(&host, &m_exp, "12月22日 冬至");
@@ -798,7 +824,7 @@ fn holiday_skins_follow_festival_days_and_restore_default_accent() {
     let Some(f) = setup("") else { return };
     let mut host = f.start();
     let initial = next_upsert(&host);
-    assert_eq!(initial.accent, Some(Color::rgb(0x5AC8FA)));
+    assert_eq!(initial.accent, clock_accent(0x5AC8FA));
     assert_eq!(background_key(&initial).as_deref(), Some("clock_bg"));
     assert_eq!(background_ops(&initial), 1);
     assert_eq!(capsule_key(&initial, false), None);
@@ -872,7 +898,7 @@ fn holiday_skins_follow_festival_days_and_restore_default_accent() {
     for (when, accent, skin, key, festival) in cases {
         let cmds = step_cmds(&host, &format!("goto {when}"));
         let snap = latest_clock(&cmds);
-        assert_eq!(snap.accent, Some(Color::rgb(accent)), "{festival} accent");
+        assert_eq!(snap.accent, clock_accent(accent), "{festival} accent");
         assert_eq!(
             background_key(snap).as_deref(),
             Some(key),
@@ -905,7 +931,7 @@ fn holiday_skins_follow_festival_days_and_restore_default_accent() {
 
     let cmds = step_cmds(&host, "goto 2026-12-19 15:39:36");
     let normal = latest_clock(&cmds);
-    assert_eq!(normal.accent, Some(Color::rgb(0x5AC8FA)));
+    assert_eq!(normal.accent, clock_accent(0x5AC8FA));
     assert_eq!(background_key(normal).as_deref(), Some("clock_bg"));
     assert_eq!(background_ops(normal), 1);
     assert_eq!(capsule_key(normal, false), None);
@@ -922,7 +948,7 @@ fn holiday_skin_toggles_and_preferences_preview() {
     };
     let mut host = f.start();
     let initial = next_upsert(&host);
-    assert_eq!(initial.accent, Some(Color::rgb(0x30D158)));
+    assert_eq!(initial.accent, clock_accent(0x30D158));
     assert_eq!(background_key(&initial).as_deref(), Some("clock_bg"));
     assert_eq!(background_ops(&initial), 1);
     assert_eq!(
@@ -949,6 +975,7 @@ fn holiday_skin_toggles_and_preferences_preview() {
 
     let mut card = toml::Table::new();
     card.insert("skin_card".into(), true.into());
+    card.insert("leading_style".into(), "analog".into());
     change(&mut host, card);
     let card_snap = next_upsert(&host);
     assert_eq!(
@@ -956,6 +983,16 @@ fn holiday_skin_toggles_and_preferences_preview() {
         Some("clock_bg:christmas")
     );
     assert!(background_ops(&card_snap) > 1);
+    // 圣诞节的强调色为绿色，秒针使用独立的金色。
+    let dial = expanded(&card_snap);
+    let hand = Color {
+        role: Role::Adaptive,
+        usage: Usage::Icon,
+        ..Color::rgb(0xFFD479)
+    };
+    assert!(dial.primitives.iter().any(|p| p.path.slot == Slot::Leading
+        && matches!(&p.paint, Paint::Canvas(c) if c.ops.iter().any(|op| matches!(op,
+            CanvasOp::Line { color: CanvasBrush::Solid(ink), .. } if *ink == hand)))));
     assert_eq!(
         capsule_key(&card_snap, false),
         Some("clock_capsule:h:christmas".to_owned())
@@ -965,7 +1002,7 @@ fn holiday_skin_toggles_and_preferences_preview() {
     no_capsule.insert("skin_capsule".into(), false.into());
     change(&mut host, no_capsule);
     let no_capsule_snap = next_upsert(&host);
-    assert_eq!(no_capsule_snap.accent, Some(Color::rgb(0x30D158)));
+    assert_eq!(no_capsule_snap.accent, clock_accent(0x30D158));
     assert_eq!(
         background_key(&no_capsule_snap).as_deref(),
         Some("clock_bg:christmas")
@@ -977,7 +1014,7 @@ fn holiday_skin_toggles_and_preferences_preview() {
     no_accent.insert("skin_accent".into(), false.into());
     change(&mut host, no_accent);
     let no_accent_snap = next_upsert(&host);
-    assert_eq!(no_accent_snap.accent, Some(Color::rgb(0x5AC8FA)));
+    assert_eq!(no_accent_snap.accent, clock_accent(0x5AC8FA));
     assert_eq!(
         background_key(&no_accent_snap).as_deref(),
         Some("clock_bg:christmas")
@@ -988,7 +1025,7 @@ fn holiday_skin_toggles_and_preferences_preview() {
     auto.insert("skin_mode".into(), "auto".into());
     change(&mut host, auto);
     let auto_snap = next_upsert(&host);
-    assert_eq!(auto_snap.accent, Some(Color::rgb(0x5AC8FA)));
+    assert_eq!(auto_snap.accent, clock_accent(0x5AC8FA));
     assert_eq!(background_key(&auto_snap).as_deref(), Some("clock_bg"));
     assert_eq!(capsule_key(&auto_snap, false), None);
     let session = host.router().open_preferences("clock").unwrap().unwrap();
@@ -1011,7 +1048,7 @@ fn holiday_skin_toggles_and_preferences_preview() {
     off.insert("skin_mode".into(), "off".into());
     change(&mut host, off);
     let off_snap = next_upsert(&host);
-    assert_eq!(off_snap.accent, Some(Color::rgb(0x5AC8FA)));
+    assert_eq!(off_snap.accent, clock_accent(0x5AC8FA));
     assert_eq!(background_key(&off_snap).as_deref(), Some("clock_bg"));
     assert_eq!(capsule_key(&off_snap, false), None);
     let session = host.router().open_preferences("clock").unwrap().unwrap();
@@ -1021,7 +1058,7 @@ fn holiday_skin_toggles_and_preferences_preview() {
 
     let cmds = step_cmds(&host, "goto 2026-02-17 08:00:00");
     let spring = latest_clock(&cmds);
-    assert_eq!(spring.accent, Some(Color::rgb(0x5AC8FA)));
+    assert_eq!(spring.accent, clock_accent(0x5AC8FA));
     assert_eq!(background_key(spring).as_deref(), Some("clock_bg"));
     assert_eq!(capsule_key(spring, false), None);
     assert_eq!(host.unload("clock"), UnloadResult::Exited);

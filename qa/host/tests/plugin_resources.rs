@@ -14,7 +14,8 @@ use island_core::{
     layout::{self, CompactKind, Identity, Layout, Monospace, NodeId, Paint, Primitive, Slot},
     prefs::PreviewRequest,
     stage::{Gesture, Input},
-    view::{Color, ContentTransition, Key, Rect, Size, ViewKind},
+    theme::palette::{Role, Usage},
+    view::{CanvasBrush, CanvasOp, Color, ContentTransition, Key, Rect, Size, ViewKind},
 };
 use island_script::{PluginEvent, PluginHost, SettingsUpdate, UnloadResult};
 use std::{fs, time::Duration};
@@ -122,34 +123,15 @@ fn check_preview(views: &ActivityViews) {
     assert!(text(&large).contains(&"08:46:03"));
     let center = primitive(&large, "cpu").rect.center();
     for (id, label, value, tint, accent, side) in [
-        ("cpu", "CPU", 0.32, Color::SEMANTIC_POSITIVE, 0x55C9FF, 64.),
-        (
-            "gpu",
-            "GPU",
-            0.86,
-            Color::SEMANTIC_DESTRUCTIVE,
-            0xB69AFF,
-            50.,
-        ),
-        (
-            "memory",
-            "内存",
-            0.625,
-            Color::SEMANTIC_WARNING,
-            0xFF739B,
-            36.,
-        ),
-        (
-            "disk",
-            "磁盘",
-            0.08,
-            Color::SEMANTIC_POSITIVE,
-            0xFFB54C,
-            22.,
-        ),
+        ("cpu", "CPU", 0.32, Role::Positive, 0x55C9FF, 64.),
+        ("gpu", "GPU", 0.86, Role::Destructive, 0xB69AFF, 50.),
+        ("memory", "内存", 0.625, Role::Warning, 0xFF739B, 36.),
+        ("disk", "磁盘", 0.08, Role::Positive, 0xFFB54C, 22.),
     ] {
         let p = primitive(&small, id);
-        assert!(matches!(p.paint, Paint::Ring(r) if r.value == value && r.color == Some(tint)));
+        assert!(
+            matches!(p.paint, Paint::Ring(r) if r.value == value && r.color == Some(Color::semantic(tint)))
+        );
         assert_eq!((p.rect.width, p.rect.height), (22., 22.));
         assert!(small.primitives.iter().any(|child| {
             matches!(&child.paint, Paint::Text(_)) && child.rect.center() == p.rect.center()
@@ -157,7 +139,10 @@ fn check_preview(views: &ActivityViews) {
 
         // 展开后改用同心环，颜色对应图例，不再随告警阈值变化。
         let p = primitive(&large, id);
-        let color = Some(Color::rgb(accent));
+        let color = Some(Color {
+            role: Role::Adaptive,
+            ..Color::rgb(accent)
+        });
         assert!(matches!(p.paint, Paint::Ring(r) if r.value == value && r.color == color));
         assert_eq!((p.rect.width, p.rect.height), (side, side));
         assert_eq!(p.rect.center(), center);
@@ -192,9 +177,19 @@ fn check_preview(views: &ActivityViews) {
     let trends: Vec<_> = large
         .primitives
         .iter()
-        .filter_map(|p| matches!(p.paint, Paint::Series(_)).then_some(p.page))
+        .filter_map(|p| match &p.paint {
+            Paint::Series(s) => {
+                assert_eq!(s.color.unwrap().role, Role::Adaptive);
+                Some(p.page)
+            }
+            _ => None,
+        })
         .collect();
     assert_eq!(trends, [Some(1), Some(3), Some(3)]);
+    assert!(large.primitives.iter().any(|p| matches!(&p.paint,
+        Paint::Canvas(c) if p.page == Some(0) && c.ops.iter().any(|op| matches!(op,
+            CanvasOp::Rect { color: CanvasBrush::Gradient(g), .. }
+            if g.stops.iter().all(|(_, ink)| ink.role == Role::Adaptive && ink.usage == Usage::Series))))));
     for p in large.primitives.iter().filter(|p| p.page.is_some()) {
         assert!(
             p.rect.x >= 24.

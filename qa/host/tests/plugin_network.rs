@@ -14,7 +14,11 @@ use island_core::{
     geometry::Viewport,
     layout::{self, CompactKind, Identity, Layout, Monospace, NodeId, Paint, Primitive, Slot},
     stage::{Gesture, Input, StageEvent},
-    view::{ContentTransition, Rect, SeriesKind, Size, SymbolId, TextStyle},
+    theme::palette::{Role, Usage},
+    view::{
+        CanvasBrush, CanvasOp, Color, ContentTransition, Rect, SeriesKind, Size, SymbolId,
+        TextStyle,
+    },
 };
 use island_script::{PluginEvent, PluginHost, SettingsUpdate, UnloadResult};
 use std::{
@@ -581,7 +585,26 @@ fn counters_use_elapsed_time_and_rebase_across_resets_switches_and_outages() {
     // 每小时一个刻度，只有首尾两小时有收发柱。
     let bars = primitive(&view, "hours");
     assert_eq!(bars.page, Some(0));
-    assert!(matches!(&bars.paint, Paint::Canvas(c) if c.ops.len() == 24 + 4));
+    let Paint::Canvas(c) = &bars.paint else {
+        panic!("缺少小时柱图")
+    };
+    assert_eq!(c.ops.len(), 24 + 4);
+    for (icon, rgb) in [("Upload", 0x50AEFF), ("Download", 0x44E3AB)] {
+        let tint = Color {
+            role: Role::Adaptive,
+            ..Color::rgb(rgb)
+        };
+        let bar = Color {
+            usage: Usage::Series,
+            ..tint
+        };
+        assert!(c.ops.iter().any(|op| matches!(op,
+            CanvasOp::Rect { color: CanvasBrush::Solid(ink), .. } if *ink == bar)));
+        assert!(matches!(&primitive(&view, &format!("{icon}:trend")).paint,
+            Paint::Series(s) if s.color == Some(tint)));
+        assert!(matches!(&primitive(&view, icon).paint,
+            Paint::Symbol(s) if s.color == Some(tint)));
+    }
 
     send(&host, "sample", "3 A 192.0.2.8 4006000 58000000");
     let totals = ["49 MB", "849 MB"];

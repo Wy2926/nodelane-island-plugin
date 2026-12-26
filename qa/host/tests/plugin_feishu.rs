@@ -1,6 +1,8 @@
 #[allow(dead_code)]
 #[path = "common/activity.rs"]
 mod activity;
+#[path = "common/badge.rs"]
+mod badge;
 #[path = "common/cdylib.rs"]
 mod cdylib;
 #[path = "common/inbox.rs"]
@@ -142,7 +144,19 @@ fn live_filters_privacy_replacement_and_inbox_actions() {
     timeout(&host, friend);
     timeout(&host, alerts[1]);
     let events = step(&host, "replace");
-    let list = expanded(&inbox::activity(&events).views);
+    let views = &inbox::activity(&events).views;
+    assert_eq!(views.minimal, views.compact_leading);
+    assert_eq!(views.minimal, views.compact_vertical);
+    let folded = compact(views, None);
+    let [icon, dot, ring] = folded.primitives.as_slice() else {
+        panic!("收起时只应有飞书图标、未读点底面和内环")
+    };
+    assert!(matches!(icon.paint, Paint::Image(..)));
+    badge::unread(dot, ring);
+    assert_eq!(dot.rect.right(), icon.rect.right());
+    assert_eq!(dot.rect.bottom(), icon.rect.bottom());
+    let list = expanded(views);
+    assert!(!compact(views, Some(&list)).has_elements());
     assert!(labels(&list).contains(&"新内容"));
     assert!(
         events
@@ -161,7 +175,7 @@ fn live_filters_privacy_replacement_and_inbox_actions() {
         &labels(&list)[..4],
         ["飞书通知", "1 条待处理", "飞书", "有新消息"]
     );
-    activity::button(&list, "打开 飞书");
+    assert!(matches!(&activity::button(&list, "打开 飞书").paint, Paint::Button(b) if b.plain));
     assert!(
         events
             .iter()

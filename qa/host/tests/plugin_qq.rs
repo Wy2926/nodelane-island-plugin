@@ -1,6 +1,8 @@
 #[allow(dead_code)]
 #[path = "common/activity.rs"]
 mod activity;
+#[path = "common/badge.rs"]
+mod badge;
 #[allow(dead_code)]
 #[path = "common/forms.rs"]
 mod forms;
@@ -21,7 +23,7 @@ use island_core::{
     layout::{Layout, Paint},
     prefs::PrefsNode,
     stage::StageEvent,
-    view::{Color, ImageFit},
+    view::ImageFit,
 };
 use island_script::PluginHost;
 use std::{fs, time::Duration};
@@ -419,14 +421,13 @@ fn qq_notifications_follow_their_id_from_banner_to_inbox() {
     finish(&friend, Timeout);
     let views = activity("inbox").views;
     assert_eq!(views.minimal, views.compact_leading);
+    assert_eq!(views.minimal, views.compact_vertical);
     let folded = compact(&views, None);
-    let [icon, dot] = folded.primitives.as_slice() else {
-        panic!("收起时只应有企鹅和红点")
+    let [icon, dot, ring] = folded.primitives.as_slice() else {
+        panic!("收起时只应有企鹅、未读点底面和内环")
     };
     assert!(matches!(&icon.paint, Paint::Image(i, _) if i.source_hash == qq.source_hash));
-    assert!(
-        matches!(dot.paint, Paint::Progress(p) if p.color == Some(Color::SEMANTIC_DESTRUCTIVE))
-    );
+    badge::unread(dot, ring);
     assert_eq!(dot.rect.right(), icon.rect.right());
     assert_eq!(dot.rect.bottom(), icon.rect.bottom());
     let list = expanded(&views);
@@ -440,6 +441,7 @@ fn qq_notifications_follow_their_id_from_banner_to_inbox() {
         ["QQ 通知", "3 条待处理 · 2 条提到我", "全部忽略"]
     );
     assert_eq!(&text[3..7], ["骑行频道", "@我", "出发", "10:41"]);
+    assert!(matches!(&inbox::button(&list, "open:c").paint, Paint::Button(b) if b.plain));
 
     // 撤回、同 ID 更新、打开失败都不能让旧动作串到其他行。
     let batch = step(&host, "revise");

@@ -1,4 +1,4 @@
-//! 用 0.4.7 宿主路由正文、分页与提醒，SQLite 仅写入隔离的本机目录。
+//! 用宿主路由正文、分页与提醒，SQLite 仅写入隔离的本机目录。
 #[allow(dead_code)]
 #[path = "common/activity.rs"]
 mod activity;
@@ -21,7 +21,8 @@ use island_core::{
     arbiter::Owner,
     layout::{self, CompactKind, Identity, Layout, Monospace, NodeId, Paint, Slot, ViewPath},
     stage::{PageChange, StageEvent, TextEdit},
-    view::{EditorEvent, ViewKind},
+    theme::palette::Role,
+    view::{CanvasBrush, CanvasOp, EditorEvent, ViewKind},
 };
 use island_script::{PluginHost, UnloadResult};
 use std::{env, fs, path::PathBuf, time::Duration};
@@ -107,6 +108,12 @@ fn commit(host: &PluginHost, view: &Layout, text: &str) {
     edit(host, view, text, EditorEvent::Commit);
 }
 
+// 同一 VM 的预览回执排在整批编辑、点击之后，出箱中只留最后一份活动快照。
+fn after_batch(host: &PluginHost) -> Box<ActivitySnapshot> {
+    preview::check(host, "notes", "notes", "产品评审");
+    next(host)
+}
+
 #[track_caller]
 fn tap(host: &PluginHost, s: &ActivitySnapshot, label: &str) -> Box<ActivitySnapshot> {
     click(host, &expanded(s), label);
@@ -182,6 +189,7 @@ fn capture_pin_and_restore_across_restart() {
     assert_eq!(compact(&saved), "评审会");
     let list = tap(&host, &saved, "返回列表");
     let view = expanded(&list);
+    assert!(matches!(&button(&view, "打开 评审会").paint, Paint::Button(b) if b.plain));
     assert_eq!(text_left(&view, "评审会"), text_left(&view, "B306 '📝'"));
     assert_eq!(text_left(&view, "评审会"), text_left(&view, "带平板"));
     assert_eq!(
@@ -235,7 +243,14 @@ fn pin_while_typing_and_undo_the_last_deletion() {
     edit(&host, &expanded(&empty), "", EditorEvent::Focus);
     let focused = next(&host);
     let draft = expanded(&focused);
-    assert!(focused.views.expanded.background.is_some());
+    let ViewKind::Canvas(ring) = &focused.views.expanded.background.as_ref().unwrap().kind else {
+        panic!("缺少编辑焦点框")
+    };
+    // 焦点只描边，不能用实心黑底覆盖编辑区。
+    assert!(ring.ops.iter().all(|op| matches!(
+        op, CanvasOp::Line { color, .. } | CanvasOp::Arc { color, .. }
+        if matches!(color, CanvasBrush::Solid(c) if c.role == Role::Focus)
+    )));
     assert!(
         draft
             .primitives
@@ -388,19 +403,29 @@ fn continuous_capture_reaches_older_groups_and_keeps_the_pin_visible() {
     assert_eq!(host.unload("notes"), UnloadResult::Exited);
 }
 
+fn block_journal() -> PathBuf {
+    let journal = PathBuf::from(env::var_os("LOCALAPPDATA").unwrap())
+        .join("Island/state/notes.sqlite3-journal");
+    // 阻止 SQLite 创建回滚日志，模拟写入失败，无须改动本机目录权限。
+    fs::create_dir(&journal).unwrap();
+    journal
+}
+
 #[test]
 fn write_failure_preserves_draft_and_last_saved_record() {
     let Some(files) = setup() else { return };
     let mut host = files.start();
     let draft = expanded(&next(&host));
+    edit(&host, &draft, "", EditorEvent::Focus);
     commit(&host, &draft, "昨天");
-    let saved = next(&host);
-    let journal = PathBuf::from(env::var_os("LOCALAPPDATA").unwrap())
-        .join("Island/state/notes.sqlite3-journal");
-    // 阻止 SQLite 创建回滚日志，模拟写入失败，无须改动本机目录权限。
-    fs::create_dir(&journal).unwrap();
-    commit(&host, &expanded(&saved), "今天");
-    let blocked = next(&host);
+    edit(&host, &draft, "昨天", EditorEvent::Blur);
+    let saved = after_batch(&host);
+    let journal = block_journal();
+    let view = expanded(&saved);
+    edit(&host, &view, body(&saved), EditorEvent::Focus);
+    commit(&host, &view, "今天");
+    edit(&host, &view, "今天", EditorEvent::Blur);
+    let blocked = after_batch(&host);
     fs::remove_dir(journal).unwrap();
     let mut reader = files.start();
     let before = next(&reader);
@@ -412,6 +437,117 @@ fn write_failure_preserves_draft_and_last_saved_record() {
     let after = next(&reopened);
     assert_eq!(body(&tap(&reopened, &after, "打开 今天")), "今天");
     assert_eq!(reopened.unload("notes"), UnloadResult::Exited);
+}
+
+#[test]
+fn stale_entry_saves_a_plain_note_and_retires_old_buttons() {
+    let Some(files) = setup() else { return };
+    let mut host = start_at(&files, 0);
+    next(&host);
+    change(&mut host, toml::toml! { default_kind = "todo" });
+    let pinned = tap(&host, &next(&host), "置顶 新记录");
+    let draft = expanded(&pinned);
+    edit(&host, &draft, "", EditorEvent::Focus);
+    commit(&host, &draft, "旧稿");
+    edit(&host, &draft, "旧稿", EditorEvent::Blur);
+    let mut s = after_batch(&host);
+    for label in [
+        "编辑提醒 旧稿",
+        "10 分钟后",
+        "每周一",
+        "每天",
+        "保存",
+        "返回列表",
+        "完成 旧稿",
+        "打开 旧稿",
+    ] {
+        s = tap(&host, &s, label);
+    }
+    let old = expanded(&s);
+    let latest = "旧稿甲\n第一段 📝";
+    edit(&host, &old, body(&s), EditorEvent::Focus);
+    commit(&host, &old, latest);
+    edit(&host, &old, latest, EditorEvent::Blur);
+    assert_eq!(body(&after_batch(&host)), latest);
+
+    // 同批重开时 EDIT 从旧帧入场。同代刷新已显示甲，原生框仍从「旧稿」追加乙。
+    edit(&host, &old, body(&s), EditorEvent::Focus);
+    assert_eq!(body(&next(&host)), latest);
+    commit(&host, &old, "旧稿乙");
+    edit(&host, &old, "旧稿乙", EditorEvent::Blur);
+    for label in ["删除", "取消置顶 旧稿", "新建"] {
+        click(&host, &old, label);
+    }
+    let notice = after_batch(&host);
+    assert_eq!(notice.views.expanded.size, s.views.expanded.size);
+    assert!(matches!(
+        &notice.views.expanded.bottom.as_ref().unwrap().kind,
+        ViewKind::ScrollText { content, .. } if &**content == "旧稿乙"
+    ));
+    text_left(&expanded(&notice), "改动已另存为便签");
+    assert_eq!(compact(&notice), "旧稿甲");
+    let copy = tap(&host, &notice, "查看");
+    assert_eq!(body(&copy), "旧稿乙");
+    assert!(copy.views.expanded.background.is_none());
+    button(&expanded(&copy), "编辑提醒 旧稿乙");
+    assert_eq!(host.unload("notes"), UnloadResult::Exited);
+
+    let mut host = start_at(&files, 0);
+    let list = next(&host);
+    let view = expanded(&list);
+    assert_eq!(compact(&list), "旧稿甲");
+    button(&view, "恢复 旧稿甲");
+    button(&view, "编辑提醒 旧稿甲 每天 12月30日 00:05");
+    button(&view, "编辑 旧稿乙");
+    assert_eq!(
+        button(&view, "打开 旧稿甲").id,
+        inbox::button(&view, "open:1").id
+    );
+    assert_eq!(body(&tap(&host, &list, "打开 旧稿甲")), latest);
+    assert_eq!(host.unload("notes"), UnloadResult::Exited);
+}
+
+#[test]
+fn missing_focus_after_reopen_retries_only_the_copy() {
+    let Some(files) = setup() else { return };
+    let mut host = files.start();
+    let draft = expanded(&next(&host));
+    // 丢失 Focus 不影响无 ID 的首次保存。旧帧输入恰好等于已保存正文时也不应写库。
+    commit(&host, &draft, "第一稿");
+    edit(&host, &draft, "第一稿", EditorEvent::Blur);
+    let saved = expanded(&after_batch(&host));
+    let journal = block_journal();
+    edit(&host, &draft, "", EditorEvent::Focus);
+    commit(&host, &draft, "第一稿");
+    edit(&host, &draft, "第一稿", EditorEvent::Blur);
+    assert_eq!(body(&after_batch(&host)), "第一稿");
+
+    // 未改确认会先换页，旧 Blur 可能被丢弃；同 Key 再打开不能沿用上次的入场值。
+    for kind in [EditorEvent::Focus, EditorEvent::Submit, EditorEvent::Blur] {
+        edit(&host, &saved, "第一稿", kind);
+    }
+    let reopened = tap(&host, &after_batch(&host), "打开 第一稿");
+    edit(&host, &saved, "第一稿", EditorEvent::Focus);
+    commit(&host, &saved, "过期提交");
+    let view = expanded(&reopened);
+    for kind in [EditorEvent::Commit, EditorEvent::Submit, EditorEvent::Blur] {
+        edit(&host, &view, "第二稿", kind);
+    }
+    let blocked = after_batch(&host);
+    text_left(&expanded(&blocked), "改动尚未保存");
+    fs::remove_dir(journal).unwrap();
+    let notice = tap(&host, &blocked, "重试");
+    assert_eq!(compact(&notice), "2");
+    text_left(&expanded(&notice), "改动已另存为便签");
+    assert_eq!(body(&tap(&host, &notice, "查看")), "第二稿");
+    assert_eq!(host.unload("notes"), UnloadResult::Exited);
+
+    let mut host = files.start();
+    let list = next(&host);
+    assert_eq!(compact(&list), "2");
+    button(&expanded(&list), "打开 第一稿");
+    button(&expanded(&list), "打开 第二稿");
+    assert_eq!(host.unload("notes"), UnloadResult::Exited);
 }
 
 // 从周一 23:55 推进本地时间。模拟睡眠后延迟投递，启动即到期的回调仍由真实消息泵派发。

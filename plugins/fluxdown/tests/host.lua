@@ -1,5 +1,9 @@
 -- Island 控件保留参数和回调，不打开真实窗口，不连接真实 API。
-local ui={}
+local ui={color={text={primary={},secondary={}},positive={},destructive={},divider={}}}
+function ui.color.adaptive(seed,opts)
+  assert(type(seed)=="string" and (#seed==7 or #seed==9) and seed:match("^#%x+$"))
+  return {seed=seed,usage=opts and opts.usage}
+end
 function ui.canvas(w,h,draw,opts)
   local rectangles={}
   local pen={left=0,right=w}
@@ -9,8 +13,15 @@ function ui.canvas(w,h,draw,opts)
   end
   function pen:rect(x,y,width,height,style)
     local a,b=math.max(self.left,x),math.min(self.right,x+width)
-    assert(a>=0 and b<=w and a<b and y==0 and height==h)
-    rectangles[#rectangles+1]={a,b,style.color}
+    assert(a>=0 and b<=w and a<b and y>=0 and height>0 and y+height<=h)
+    local color=style.color
+    if #rectangles==0 then
+      assert(color==ui.color.divider)
+    else
+      assert(color.usage=="series")
+      color=color.seed:sub(1,7) -- 模拟主题强制系列色不透明。
+    end
+    rectangles[#rectangles+1]={a,b,color,y,y+height}
   end
   draw(pen)
   return {kind="canvas",w=w,h=h,ink=rectangles,opts=opts}
@@ -20,15 +31,22 @@ function bar(id,view)
     return v.kind=="canvas" and v.opts.key=="bar:"..id
   end),"expected segment canvas")
 end
-function color_at(canvas,position)
-  local x=canvas.w*position
+function color_at(canvas,position,row)
+  local x,y=canvas.w*position,canvas.h*(row or .5)
   for i=#canvas.ink,1,-1 do
     local rect=canvas.ink[i]
-    if rect[1]<=x and x<rect[2] then return rect[3] end
+    if rect[1]<=x and x<rect[2] and rect[4]<=y and y<rect[5] then return rect[3] end
   end
 end
 for _,kind in ipairs{"text","symbol","image","ring","progress","hstack","vstack","button","spacer"} do
-  ui[kind]=function(...)return {kind=kind,...} end
+  ui[kind]=function(...)
+    local v={kind=kind,...}
+    if kind=="ring" or kind=="progress" then
+      assert(v[2].color.usage==nil or v[2].color.usage=="series")
+      assert(v[2].track==nil,"expected host progress track")
+    end
+    return v
+  end
 end
 events,alerts,requests,opened,configOpen,tick={},{},{},0,0,1000
 local secrets={}

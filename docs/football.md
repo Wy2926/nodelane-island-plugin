@@ -2,7 +2,7 @@
 
 **支持英超、西甲、德甲、意甲、法甲。** 收起时盯一场，展开看同联赛最多十场比赛。数据取自 [ESPN 比分页](https://www.espn.com/soccer/scoreboard/_/league/eng.1)，无需登录或填写 API Key。
 
-需要 **Island 0.4.13 或更高版本**。在「插件 → 已安装 → 导入插件包」选择 `packages/football-0.2.2.island`。从源码构建时，在仓库根目录运行 `.\scripts\pack.ps1 -Only football`，从 `target/packages/` 取包。见[本地导入](guide/publish.md#本地导入)。
+需要 **Island 0.4.15 或更高版本**。在「插件 → 已安装 → 导入插件包」选择 `packages/football-0.2.3.island`。从源码构建时，在仓库根目录运行 `.\scripts\pack.ps1 -Only football`，从 `target/packages/` 取包。见[本地导入](guide/publish.md#本地导入)。
 
 **看阿森纳。** 展开点「英超」即可查看。想长期跟队，在「设置 → 关注球队」搜索「阿森纳」，自动预约选「关注球队」。只想看英超可把「默认联赛」从西甲改成英超。这里只包括联赛，不含足总杯、联赛杯或欧冠。
 

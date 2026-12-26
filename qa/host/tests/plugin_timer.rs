@@ -14,6 +14,7 @@ use island_core::{
     layout::{self, CompactKind, Identity, Layout, Monospace, NodeId, Paint, Primitive, Slot},
     scene::Anchor,
     stage::StageEvent,
+    theme::palette::Role,
     view::{Color, ContentTransition, Rect, Ring, Size, SymbolId, Text, TextStyle, View, ViewKind},
 };
 use island_script::{PluginHost, SettingsUpdate, UnloadResult};
@@ -26,6 +27,14 @@ use support::Fixture;
 const WAIT: Duration = Duration::from_secs(8);
 const WIDTH: f32 = 1920.;
 const TIMER_SOURCE: &str = include_str!("../../../plugins/timer/init.lua");
+const ORANGE: Color = Color {
+    role: Role::Adaptive,
+    ..Color::rgb(0xff9f0a)
+};
+const BLUE: Color = Color {
+    role: Role::Adaptive,
+    ..Color::rgb(0x64d2ff)
+};
 
 fn open(settings: &str) -> (Fixture, PluginHost) {
     let files = Fixture::new();
@@ -251,7 +260,7 @@ fn discovery_initial_layout_and_migration() {
     assert_eq!(spec.id, "timer");
     assert_eq!(spec.name, "计时器");
     assert_eq!(spec.api, 1);
-    assert_eq!(spec.min_host.as_deref(), Some("0.4.2"));
+    assert_eq!(spec.min_host.as_deref(), Some("0.4.15"));
     assert_eq!(spec.author.as_deref(), Some("NodeLane"));
     assert_eq!(
         spec.description.as_deref(),
@@ -278,8 +287,7 @@ fn discovery_initial_layout_and_migration() {
     preview::check(&host, "timer", "done", "计时结束");
     let views = &timer.snapshot.views;
     let expanded = &timer.layout;
-    let accent = Color::rgb(0xff9f0a);
-    assert_eq!(timer.snapshot.accent, Some(accent));
+    assert_eq!(timer.snapshot.accent, Some(ORANGE));
     assert_eq!(expanded.size, Size::new(380., 144.));
     let compact = layout::compact(views, WIDTH, CompactKind::Single, None, &Monospace);
     let minimal = layout::minimal(views, None, &Monospace);
@@ -291,7 +299,7 @@ fn discovery_initial_layout_and_migration() {
         let dial = keyed(layout, "ring");
         assert_eq!((dial.path.slot, dial.rect), (slot, frame));
         let progress = ring(layout);
-        assert_eq!((progress.value, progress.color), (0., Some(accent)));
+        assert_eq!((progress.value, progress.color), (0., Some(ORANGE)));
         let glyph = layout
             .primitives
             .iter()
@@ -387,7 +395,7 @@ fn presets_wrap_and_hot_settings_change_the_time_controls_and_accent() {
         accent = "#64D2FF"
     };
     timer = update_settings(&mut host, settings);
-    let accent = Some(Color::rgb(0x64d2ff));
+    let accent = Some(BLUE);
     assert_eq!(timer.snapshot.accent, accent);
     assert_eq!(ring(&timer.layout).color, accent);
     assert!(
@@ -420,7 +428,7 @@ fn invalid_startup_settings_use_defaults_and_empty_presets_use_minutes() {
     let initial = next_timer(&host);
     initial.assert_preset("25", "25:00");
     assert_eq!(button_label(&initial.layout, "add"), "+1 分钟");
-    assert_eq!(initial.snapshot.accent, Some(Color::rgb(0xff9f0a)));
+    assert_eq!(initial.snapshot.accent, Some(ORANGE));
     initial.click(&host, "preset");
     next_timer(&host).assert_preset("45", "45:00");
 
@@ -569,7 +577,13 @@ fn running_timer_keeps_ticking_through_a_settings_change() {
     assert_eq!(fixed.text("sub"), "正在倒计时");
     assert_eq!(fixed.text("preset_val"), "1m");
     assert!(fixed.text("left") <= running.text("left"));
-    assert_eq!(ring(&fixed.layout).color, Some(Color::rgb(0x000022)));
+    assert_eq!(
+        ring(&fixed.layout).color,
+        Some(Color {
+            role: Role::Adaptive,
+            ..Color::rgb(0x000022)
+        })
+    );
     let tick = wait_timer(&host, "tick after the edit", |t| {
         t.text("left") < fixed.text("left")
     });
@@ -715,7 +729,7 @@ fn expiry_waits_for_restart_or_acknowledgement_from_the_banner() {
     timer.assert_preset("0.05", "00:03");
     timer.click(&host, "start");
     let first = wait_done(&host);
-    assert_eq!(first.accent, Some(Color::SEMANTIC_WARNING));
+    assert_eq!(first.accent, Some(ORANGE));
     let layout = expanded(&first.views);
     assert_eq!(layout.size, Size::new(380., 84.));
     let badge = layout
@@ -760,7 +774,7 @@ fn expiry_waits_for_restart_or_acknowledgement_from_the_banner() {
     assert!(updated.revision > first.revision);
     assert_eq!(
         updated.views.compact_leading,
-        Some(View::symbol_with("Bell", Some(16.), Some(Color::rgb(0x64d2ff))).key("icon"))
+        Some(View::symbol_with("Bell", Some(16.), Some(BLUE)).key("icon"))
     );
     let started = Instant::now();
     click(
@@ -774,7 +788,7 @@ fn expiry_waits_for_restart_or_acknowledgement_from_the_banner() {
         HostCommand::Dismiss(first.id.clone())
     );
     let second = wait_done(&host);
-    assert_eq!(second.accent, Some(Color::rgb(0x64d2ff)));
+    assert_eq!(second.accent, Some(BLUE));
     assert!(started.elapsed() >= Duration::from_secs(3));
     assert!(second.revision > updated.revision);
     click(

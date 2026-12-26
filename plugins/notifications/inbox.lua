@@ -141,7 +141,7 @@ local function inbox_row_view(row)
   local open_btn = ui.button(main, function()
     if launch then open_app(row) else navigate(row.id, row.id) end
   end, {
-    key = (launch and "launch:" or "open:") .. row.id,
+    key = (launch and "launch:" or "open:") .. row.id, style = "plain",
     accessible_name = launch and ("打开 " .. row.app_label) or ("查看通知：" .. title),
     frame = { w = "fill", h = 44 },
   })
@@ -163,11 +163,12 @@ end
 
 local function icon_circle(key_id, symbol_name, tint, label, on_click, selected)
   return ui.button(
-    ui.symbol(symbol_name, { size = 16, color = tint }),
+    ui.symbol(symbol_name, { size = 16, color = not selected and tint or nil }),
     on_click,
     {
       key = key_id,
       selected = selected,
+      accent = selected and tint or nil,
       accessible_name = label,
       frame = { w = 36, h = 36 },
       shrink = false,

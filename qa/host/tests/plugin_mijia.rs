@@ -23,10 +23,21 @@ use island_core::{
     layout::{Identity, NodeId, Paint},
     prefs::{PrefsInput, PrefsNode, SettingValue as V},
     stage::StageEvent,
+    theme::palette::Role,
+    view::Color,
 };
 use island_script::UnloadResult;
 use prefs::page;
-use std::fs;
+use std::{
+    fs,
+    sync::{Mutex, MutexGuard},
+};
+
+fn lock_host() -> MutexGuard<'static, ()> {
+    // 同进程加载另一份米家 DLL 会阻塞首图解码和线程退出，导致预览或卸载超时。
+    static HOST: Mutex<()> = Mutex::new(());
+    HOST.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 fn files() -> support::Fixture {
     let files = support::Fixture::new();
@@ -57,6 +68,7 @@ fn invalid_session_wakes_vm_and_worker_is_reclaimed() {
         assert(not ok and err == "busy")
     "#,
     );
+    let _guard = lock_host();
     let mut host = files.start();
     assert!(matches!(support::next(&host),HostCommand::Upsert(s) if &*s.id.id == "checked"));
     assert_eq!(host.unload("worker-test"), UnloadResult::Exited);
@@ -111,6 +123,7 @@ fn live_qr_and_cancel_poll() {
         System::Threading::WaitForSingleObject,
     };
     let files = plugin(false);
+    let _guard = lock_host();
     let (mut host, drafts) = files.start_with_drafts();
     let s = host.router().open_preferences("mijia").unwrap().unwrap();
     press(&s, &page(&s), "扫码登录");
@@ -140,6 +153,7 @@ fn live_qr_and_cancel_poll() {
 #[test]
 fn custom_size_card_grid_thumbnails_and_detail_controls() {
     let files = plugin(true);
+    let _guard = lock_host();
     let mut host = files.start();
     let settings = host.plugins()[0]
         .validate_settings(&toml::toml! {
@@ -184,13 +198,22 @@ fn custom_size_card_grid_thumbnails_and_detail_controls() {
         );
     }
     let bed = inbox::button(&layout, "details:bed").rect;
+    assert!(matches!(&inbox::button(&layout, "details:bed").paint, Paint::Button(b) if b.plain));
+    for rgb in [0xFFBD72, 0x73BEFF] {
+        let ink = Color {
+            role: Role::Adaptive,
+            ..Color::rgb(rgb)
+        };
+        assert!(layout.primitives.iter().any(|p| p.page == Some(0)
+            && matches!(&p.paint, Paint::Text(t) if t.text.color == Some(ink))));
+    }
     assert!(bed.right() < inbox::button(&layout, "details:wifi").rect.x);
     assert!(bed.y + bed.height < inbox::button(&layout, "details:ac").rect.y);
     assert_eq!(
         layout
             .primitives
             .iter()
-            .filter(|p| matches!(p.paint, Paint::Image(..)))
+            .filter(|p| matches!(&p.paint, Paint::Template(_, _, tint) if tint.role == Role::Icon))
             .count(),
         3
     );
@@ -251,6 +274,7 @@ fn custom_size_card_grid_thumbnails_and_detail_controls() {
 #[test]
 fn eight_cards_share_one_cover_and_reflow_on_resize() {
     let files = plugin(true);
+    let _guard = lock_host();
     let mut host = files.start();
     let resize = |host: &mut island_script::PluginHost, width: i64, height: i64| {
         let settings = host.plugins()[0]
@@ -316,6 +340,7 @@ fn eight_cards_share_one_cover_and_reflow_on_resize() {
 #[test]
 fn scan_pin_control_readback_and_logout() {
     let files = plugin(true);
+    let _guard = lock_host();
     let (mut host, drafts) = files.start_with_drafts();
     let first = host.recv_timeout(std::time::Duration::from_secs(5));
     assert!(

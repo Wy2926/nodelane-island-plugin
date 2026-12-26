@@ -18,7 +18,8 @@ use island_core::{
     layout::{self, CompactKind, Layout, Monospace, Paint, TextMeasurer},
     prefs::{PrefsInput, PrefsNode, SettingValue},
     stage::{Gesture, Input, StageEvent},
-    view::{Rect, TextStyle},
+    theme::palette::{Role, Usage},
+    view::{CanvasBrush, CanvasOp, Color, Rect, TextStyle},
 };
 use island_script::{PluginEvent, PluginHost, PluginRouter, UnloadResult, discover};
 use std::{collections::HashMap, fs, sync::mpsc, time::Duration};
@@ -558,10 +559,56 @@ fn arsenal_follows_across_leagues_and_stats_respect_spoiler_mask() {
     assert!(board.contains("9 胜场 2") && board.contains("近五场"));
     assert!(!board.contains("控球"));
     let layout = layout::expanded(&eng.views, eng.views.expanded.size, 1280., &Monospace);
+    // 赛程行和顶栏都保留热刺原图，固定深色衬底在图下方。
+    let png = include_bytes!("../../../plugins/football/assets/crests/367.png");
+    let spurs = island_script::decode_image(png, None).unwrap();
+    for size in [23., 46.] {
+        assert!(layout.primitives.array_windows().any(|[base, crest]| {
+            let (Paint::Canvas(c), Paint::Image(i, _)) = (&base.paint, &crest.paint) else {
+                return false;
+            };
+            i.source_hash == spurs.source_hash
+                && (base.rect.width, base.rect.height) == (size, size)
+                && base.rect.center() == crest.rect.center()
+                && matches!(&*c.ops, [CanvasOp::Rect { color: CanvasBrush::Solid(ink), corner, .. }]
+                    if *corner > 0. && ink.role == Role::Fixed && ink.themed(None) == Color::rgb(0x25364A))
+        }));
+    }
+    assert!(layout.primitives.iter().any(|p| matches!(&p.paint, Paint::Text(t)
+        if &*t.text.content == "负" && t.text.spans.iter().any(|span| span.highlight
+            && span.color.is_some_and(|c| c.role == Role::Adaptive && c.themed(None) == Color::rgb(0xFF9099))))));
+    // 主客队数据和条形图沿用同一原色，切换防剧透后不得残留图表。
+    fn bars(view: &Layout) -> Option<&[CanvasOp]> {
+        view.primitives.iter().find_map(|p| match &p.paint {
+            Paint::Canvas(c) if (c.width, c.height) == (270., 4.) => Some(c.ops.as_ref()),
+            _ => None,
+        })
+    }
+    let Some([_, home, away]) = bars(&layout) else {
+        panic!("缺少双方联赛积分条");
+    };
+    for (label, rgb, bar) in [("28", 0x65EAC4, home), ("10", 0xC4A6FF, away)] {
+        let ink = Color {
+            role: Role::Adaptive,
+            ..Color::rgb(rgb)
+        };
+        let line = Color {
+            usage: Usage::Series,
+            ..ink
+        };
+        assert!(matches!(bar, CanvasOp::Rect { color: CanvasBrush::Solid(c), .. } if *c == line));
+        assert!(
+            layout
+                .primitives
+                .iter()
+                .any(|p| matches!(&p.paint, Paint::Text(t)
+            if &*t.text.content == label && t.text.color == Some(ink)))
+        );
+    }
     let name = layout
         .buttons()
         .find_map(|p| match &p.paint {
-            Paint::Button(b) => b
+            Paint::Button(b) if b.plain => b
                 .accessible_name
                 .as_deref()
                 .filter(|s| s.contains("英超") && s.contains("曼联")),
@@ -612,6 +659,15 @@ fn arsenal_follows_across_leagues_and_stats_respect_spoiler_mask() {
     let board = expanded(&masked.views);
     assert!(!board.contains("Saka"));
     assert!(!board.contains("60.2%") && !board.contains("射门") && !board.contains("3 – 1"));
+    assert!(
+        bars(&layout::expanded(
+            &masked.views,
+            masked.views.expanded.size,
+            1280.,
+            &Monospace
+        ))
+        .is_none()
+    );
     assert_eq!(host.unload("football"), UnloadResult::Exited);
 }
 

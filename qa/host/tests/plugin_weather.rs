@@ -18,14 +18,22 @@ use island_core::{
     },
     arbiter::Owner,
     geometry::{Contour, Point, Viewport},
-    layout::{self, CompactKind, Identity, Layout, Monospace, NodeId, Paint, Slot},
+    layout::{self, CompactKind, Identity, Layout, Monospace, NodeId, Paint, Slot, TextMeasurer},
     prefs::{Action, PrefsNode, SettingType, SettingValue},
     stage::{Gesture, Input, Stage, StageEvent},
-    view::{CanvasBrush, CanvasOp, CanvasScroll, Color, Rect, Size, ViewKind},
+    theme::{
+        Theme,
+        palette::{Appearance, Pair, Palette, Role, Scheme, Usage},
+    },
+    view::{Canvas, CanvasBrush, CanvasOp, CanvasScroll, Color, Rect, Size, TextStyle, ViewKind},
 };
 use island_script::{PluginHost, PluginRouter, PrefsSession, UnloadResult, discover};
 use prefs::page as prefs_page;
-use std::{fs, sync::mpsc, time::Duration};
+use std::{
+    fs,
+    sync::{Arc, mpsc},
+    time::Duration,
+};
 use support::{Fixture, next};
 
 const CITIES: &str = r#"
@@ -277,7 +285,7 @@ fn forecast_icons(view: &Layout) -> usize {
         .count()
 }
 
-fn curves(view: &Layout) -> Vec<(Point, Point)> {
+fn trend(view: &Layout) -> (Rect, &Canvas) {
     let p = view
         .primitives
         .iter()
@@ -286,8 +294,88 @@ fn curves(view: &Layout) -> Vec<(Point, Point)> {
     let Paint::Canvas(c) = &p.paint else {
         panic!("缺少气温曲线")
     };
+    (p.rect, c)
+}
+
+fn check_daily_colors(data: &ActivitySnapshot) {
+    // 用统一的按钮前景复现整表被覆盖的问题。
+    struct Light(Arc<Theme>);
+    impl TextMeasurer for Light {
+        fn theme(&self) -> Option<Arc<Theme>> {
+            Some(self.0.clone())
+        }
+        fn measure(&self, text: &str, style: TextStyle, width: f32, lines: u8) -> Size {
+            Monospace.measure(text, style, width, lines)
+        }
+    }
+    let mut theme = Theme {
+        appearance: Appearance::Light,
+        palette: Some(Arc::new(Palette {
+            light: Some(Scheme {
+                surface: Pair {
+                    fill: Color::rgb(0xF6F8FC),
+                    on_fill: Color::rgb(0x10141C),
+                },
+                ..Default::default()
+            }),
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    Arc::make_mut(&mut theme.controls).button.normal.foreground = Some(Color::rgb(0x10141C));
+    let light = Light(Arc::new(theme));
+    let view = layout::expanded(&data.views, data.views.expanded.size, 1280., &light);
+    let body = button(&view, "查看天气详情");
+    assert!(matches!(&body.paint, Paint::Button(b) if b.plain && b.bounds));
+    assert_eq!(body.radius, 0.);
+    assert!(button(&view, "刷新天气").radius > 0.);
+    let (_, chart) = trend(&view);
+    for (today, forecast, rgb, count) in [
+        (["最高", "21°"], ["最高气温", "-1°"], 0xFFD479, 5),
+        (["最低", "10°"], ["最低气温", "-12°"], 0x85D9FF, 3),
+    ] {
+        let ink = Color {
+            role: Role::Adaptive,
+            ..Color::rgb(rgb)
+        };
+        for (slot, values) in [(Slot::Trailing, today), (Slot::Bottom, forecast)] {
+            for text in values {
+                assert!(
+                    view.primitives.iter().any(|p| p.path.slot == slot
+                        && (slot != Slot::Bottom || p.parent_button.as_ref() == Some(&body.id))
+                        && matches!(&p.paint, Paint::Text(t)
+                        if &*t.text.content == text && t.text.color == Some(ink))),
+                    "{text}"
+                );
+            }
+        }
+        let line = Color {
+            usage: Usage::Series,
+            ..ink
+        };
+        let segments = chart.ops.iter().filter(|op| {
+            matches!(op,
+            CanvasOp::Bezier { color: CanvasBrush::Solid(c), .. } if *c == line)
+        });
+        assert_eq!(segments.count(), count);
+        for (c, usage) in [(ink, Usage::Text), (line, Usage::Stroke)] {
+            let resolved = c.resolve(Some(&light.0), usage);
+            assert_eq!(resolved.r.cmp(&resolved.b), ink.r.cmp(&ink.b));
+            assert_ne!(resolved, Color::rgb(rgb));
+        }
+    }
+    assert!(
+        view.primitives
+            .iter()
+            .any(|p| matches!(&p.paint, Paint::Text(t)
+        if &*t.text.content == "—" && t.text.color == Some(Color::semantic(Role::Tertiary))))
+    );
+}
+
+fn curves(view: &Layout) -> Vec<(Point, Point)> {
+    let (rect, c) = trend(view);
     let point = |(x, y)| Point {
-        x: p.rect.x + x * p.rect.width / c.width,
+        x: rect.x + x * rect.width / c.width,
         y,
     };
     c.ops
@@ -472,22 +560,10 @@ fn deliver_warnings(host: &PluginHost, feed: &str) -> (Box<ActivitySnapshot>, Bo
     (snapshot, alert)
 }
 
-#[test]
-fn dismissing_or_expiring_a_banner_clears_only_the_live_badge() {
-    let f = files(&format!("{CITIES}warnings = true"), false);
-    let mut host = f.start();
-    step(&host, "count 1");
-    let feed = r#"warnings {"code":0,"data":{"page":{"pageNo":1,"list":[
-        {"alertid":"33010041600000_20231115061100","issuetime":"2023/11/15 06:11","title":"杭州市气象台发布雷电橙色预警信号"}
-    ]}}}"#;
-    let (home, alert) = deliver_warnings(&host, feed);
-    let badge = |view: &Layout| {
-        view.primitives
-            .iter()
-            .any(|p| p.id == NodeId::Stable(Identity::Key("signal".into())))
-    };
-    assert!(badge(&compact(&home, None)));
-    // 点真实横幅的关闭按钮，宿主应结束提醒而不触发本体阅读。
+fn settled(
+    host: &PluginHost,
+    inputs: impl IntoIterator<Item = Input>,
+) -> (Stage<Monospace>, Duration) {
     let screen = Rect::new(0., 0., 1280., 720.);
     let mut stage = Stage::new(
         Viewport {
@@ -502,12 +578,46 @@ fn dismissing_or_expiring_a_banner_clears_only_the_live_badge() {
         Input::Configure("weather".into(), host.plugins()[0].policy.clone()),
         now,
     );
-    stage.handle(Input::Command(HostCommand::Upsert(home)), now);
-    stage.handle(Input::Command(HostCommand::Alert(alert)), now);
+    for input in inputs {
+        stage.handle(input, now);
+    }
     for _ in 0..60 {
         now += Duration::from_millis(20);
         stage.advance(0.02, now);
     }
+    (stage, now)
+}
+
+#[test]
+fn dismissing_or_expiring_a_banner_clears_only_the_live_badge() {
+    let f = files(&format!("{CITIES}warnings = true"), false);
+    let mut host = f.start();
+    step(&host, "count 1");
+    let feed = r#"warnings {"code":0,"data":{"page":{"pageNo":1,"list":[
+        {"alertid":"33010041600000_20231115061100","issuetime":"2023/11/15 06:11","title":"杭州市气象台发布雷电橙色预警信号"}
+    ]}}}"#;
+    let (home, alert) = deliver_warnings(&host, feed);
+    assert_eq!(
+        alert.accent,
+        Some(Color {
+            role: Role::Adaptive,
+            ..Color::rgb(0xFFAF61)
+        })
+    );
+    let badge = |view: &Layout| {
+        view.primitives
+            .iter()
+            .any(|p| p.id == NodeId::Stable(Identity::Key("signal".into())))
+    };
+    assert!(badge(&compact(&home, None)));
+    // 点真实横幅的关闭按钮，宿主应结束提醒而不触发本体阅读。
+    let (mut stage, now) = settled(
+        &host,
+        [
+            Input::Command(HostCommand::Upsert(home)),
+            Input::Command(HostCommand::Alert(alert)),
+        ],
+    );
     let mut close = None;
     stage.draw_commands(|cmd| {
         if matches!(cmd.paint, Paint::Button(b) if b.accessible_name.as_deref() == Some("忽略本次预警")) {
@@ -662,6 +772,7 @@ fn reading_a_warning_keeps_its_page_and_late_text_does_not_reopen_it() {
         assert!(station.x + station.width <= time.x);
         assert_eq!(time.width, text_rect(&list, "06:10").unwrap().width);
         let first = button(view, "阅读预警：北京市气象台发布暴雨红色预警信号");
+        assert!(matches!(&first.paint, Paint::Button(b) if b.plain && !b.bounds));
         assert_eq!(first.rect.y, button(view, label).rect.y);
     }
     assert_eq!(button(&list, label).page, Some(1));
@@ -751,27 +862,9 @@ fn warning_pages_slide_past_the_eight_page_limit_in_both_directions() {
     let (snapshot, _) = deliver_warnings(&host, &format!("warnings {data}"));
     let home = expanded(&snapshot);
     assert_eq!(button(&home, "查看多地预警").path.slot, Slot::Center);
-    let screen = Rect::new(0., 0., 1280., 720.);
-    let mut stage = Stage::new(
-        Viewport {
-            monitor: screen,
-            work: screen,
-        },
-        false,
-        Monospace,
-    );
-    let mut now = Duration::ZERO;
-    stage.handle(
-        Input::Configure("weather".into(), host.plugins()[0].policy.clone()),
-        now,
-    );
     // 多城市预报带分页器；展开时预警图标也要从胶囊进入固定顶栏。
     assert!(!compact(&snapshot, Some(&home)).has_elements());
-    stage.handle(Input::Command(HostCommand::Upsert(snapshot)), now);
-    for _ in 0..60 {
-        now += Duration::from_millis(20);
-        stage.advance(0.02, now);
-    }
+    let (mut stage, mut now) = settled(&host, [Input::Command(HostCommand::Upsert(snapshot))]);
     stage.handle(Input::OpenActivity(activity_id(), false), now);
     now += Duration::from_millis(32);
     stage.advance(0.032, now);
@@ -866,9 +959,14 @@ fn warnings_merge_cities_while_hidden_and_keep_originals_after_the_banner() {
     click(&host, &recovered, "返回天气");
     assert!(has(&view_after(&host, "poll"), "杭州"));
     change(&mut host, toml::toml! { warnings = false });
-    assert!(matches!(next(&host), HostCommand::Upsert(_)));
+    let HostCommand::Upsert(first) = next(&host) else {
+        panic!("关闭预警后缺少天气快照")
+    };
+    assert_eq!(first.id, activity_id());
     assert!(matches!(next(&host), HostCommand::Dismiss(id) if id == alert.id));
-    assert!(!has(&view_after(&host, "idle"), "预警 2"));
+    // 撤销前后的天气快照可能在发件箱原位合并，取 idle 回执前的最后一份。
+    let latest = step(&host, "idle").unwrap_or(first);
+    assert!(!has(&expanded(&latest), "预警 2"));
     assert!(step(&host, &format!("!{feed}")).is_none());
     assert_eq!(host.unload("weather"), UnloadResult::Exited);
 }
@@ -1217,6 +1315,42 @@ fn capsule_background_is_opt_in_and_keeps_white_text_contrast() {
     assert_eq!(host.unload("weather"), UnloadResult::Exited);
 }
 
+fn click_card(host: &PluginHost, snapshot: Box<ActivitySnapshot>, label: &str) {
+    let (mut stage, now) = settled(
+        host,
+        [
+            Input::Command(HostCommand::Upsert(snapshot)),
+            Input::OpenActivity(activity_id(), false),
+        ],
+    );
+    // 用实际可见页的四角检查命中，再从右下角点进详情或返回预报。
+    let mut corner = None;
+    stage.draw_commands(|c| {
+        if c.interactive
+            && let Paint::Button(b) = c.paint
+            && b.accessible_name.as_deref() == Some(label)
+        {
+            assert!(b.plain && b.bounds);
+            let r = c.rect.outset(-1.);
+            for x in [r.x, r.right()] {
+                for y in [r.y, r.bottom()] {
+                    let hit = stage.hit_test(Point::new(x, y)).unwrap();
+                    assert_eq!(&hit.button.unwrap().0, c.node);
+                }
+            }
+            corner = Some(Point::new(r.right(), r.bottom()));
+        }
+    });
+    let point = corner.unwrap_or_else(|| panic!("当前页缺少 {label}"));
+    stage.handle(Input::Down(point, Gesture::Left), now);
+    stage.handle(Input::Up(point), now);
+    let mut clicks = stage
+        .drain_events()
+        .filter(|e| matches!(e, StageEvent::Click { .. }));
+    assert!(host.route(clicks.next().unwrap()));
+    assert!(clicks.next().is_none());
+}
+
 #[test]
 fn forecast_keeps_midnight_and_missing_samples_aligned_and_recovers_after_failure() {
     let f = files(&format!("{CITIES}{METEO}"), false);
@@ -1284,6 +1418,7 @@ fn forecast_keeps_midnight_and_missing_samples_aligned_and_recovers_after_failur
         }
         assert!((0.6..0.7).contains(&marker(view).unwrap()));
         let body = button(view, "查看天气详情");
+        assert_eq!(body.radius, 0.);
         let hit = Contour::new(body.rect, body.radius, 2.);
         for label in ["当地时间", "03:00", "雨量 mm", "0.2"] {
             assert!(
@@ -1320,8 +1455,9 @@ fn forecast_keeps_midnight_and_missing_samples_aligned_and_recovers_after_failur
     readings(&full, &["—", "0%", "0.0", "0.2"]);
     assert!(!has(&full, "98%") && !has(&full, "44.0") && !has(&full, "42°"));
     assert!(!has(&full, "Open-Meteo"));
-    click(&host, &full, "查看天气详情");
-    let detail = view_after(&host, "count 1");
+    click_card(&host, data, "查看天气详情");
+    let snapshot = step(&host, "count 1").unwrap();
+    let detail = expanded(&snapshot);
     assert_eq!(
         button(&full, "刷新天气").rect,
         button(&detail, "刷新天气").rect
@@ -1332,7 +1468,7 @@ fn forecast_keeps_midnight_and_missing_samples_aligned_and_recovers_after_failur
     let attribution = button(&detail, "打开天气数据来源 Open-Meteo").rect;
     assert!(attribution.y >= button(&detail, "查看逐时预报").rect.bottom());
     assert_eq!(movement(&detail), Some(rain));
-    click(&host, &detail, "查看逐时预报");
+    click_card(&host, snapshot, "查看逐时预报");
     assert!(has(&view_after(&host, "count 1"), "当地时间"));
     step(&host, "timer");
     let stale = step(&host, "forecast timeout").unwrap();
@@ -1382,6 +1518,7 @@ fn daily_forecast_reuses_the_chart_and_returns_from_details_without_fetching() {
     let hours = view_after(&host, REPORT);
     select(&host, &hours, "六天");
     let data = step(&host, "count 1").unwrap();
+    check_daily_colors(&data);
     let days = expanded(&data);
     assert_eq!(days.size, hours.size);
     assert!(!has(&days, "12/31") && !has(&days, "98%") && !has(&days, "雨量 mm"));
@@ -1408,7 +1545,7 @@ fn daily_forecast_reuses_the_chart_and_returns_from_details_without_fetching() {
         }
         assert!(tab(view, "逐时").rect.y >= button(view, "查看天气详情").rect.bottom());
     }
-    click(&host, &days, "查看天气详情");
+    click_card(&host, data, "查看天气详情");
     let detail = view_after(&host, "count 1");
     readings(&detail, &["北风", "05:22", "Open-Meteo"]);
     // 隐藏时取消在途刷新，保留详情和返回目标。重开直接复用快照。
@@ -1460,6 +1597,7 @@ fn city_pages_cover_all_groups_without_fetching_until_selection() {
             assert_eq!(button(&view, "上一组").page, Some(1));
         }
         let city = button(&view, &format!("查看城市{i}天气"));
+        assert!(matches!(&city.paint, Paint::Button(b) if b.plain && !b.bounds));
         assert_eq!(city.page, Some((i - 1) % 21 / 3 + 1));
     }
     present(&host, Some(Presentation::Minimal));

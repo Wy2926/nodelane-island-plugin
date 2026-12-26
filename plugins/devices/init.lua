@@ -3,10 +3,10 @@
 @id          devices
 @name        显示与设备
 @description 显示蓝牙与 2.4G 无线鼠标、键盘、耳机、手柄等设备电量，并提示无线外设连接、断开
-@version     0.5.3
+@version     0.5.4
 @author      NodeLane
 @api         1
-@min_host    0.4.12
+@min_host    0.4.15
 @icon        devices.store/icon.png
 @tags        设备 蓝牙 电量
 ==/IslandPlugin==
@@ -130,14 +130,19 @@ level = "banner"
 local devices = require "island.devices"
 local p = require "island.presentation"
 local forms = require "island.forms"
-local ui, cfg = island.ui, {}
+local ui, cfg, C = island.ui, {}, island.ui.color
+local color = C.text
+local accent, charged, warning, critical, bolt_ink
 -- 偏好会话关闭时宿主会清空 ctx.settings；运行配置只保留自己的快照。
 local function configure(settings)
   for key, value in pairs(settings) do cfg[key] = value end
+  -- 配置保留原始色值，读数、图标和圆环复用本次设置生成的前景。
+  accent, charged = C.adaptive(cfg.accent), C.adaptive(cfg.battery_color)
+  warning, critical = C.adaptive(cfg.warning_color), C.adaptive(cfg.critical_color)
+  bolt_ink = C.adaptive(cfg.battery_color, { usage = "icon" })
 end
 configure(island.settings)
 local prefs = island.prefs
-local color = p.color
 
 local kinds = {
   headphones = { symbol = "Headphones", label = "耳机" },
@@ -197,7 +202,7 @@ local function device_subtitle(item, plain)
       -- 单独给正在充电的部件着色，避免把充电盒状态当作整副耳机状态。
       if #segs > 0 then segs[#segs + 1] = " · " end
       local text = spec[2] .. " " .. part.battery .. "%" .. (part.charging and " 充电" or "")
-      segs[#segs + 1] = not plain and part.charging and { text = text, color = cfg.battery_color } or text
+      segs[#segs + 1] = not plain and part.charging and { text = text, color = charged } or text
       charging = charging or part.charging
     end
   end
@@ -211,7 +216,7 @@ local function device_subtitle(item, plain)
   end
   if #segs == 0 then segs[1] = item.kind_label end
   if item.charging and not charging then
-    segs[#segs + 1] = { text = " · 充电中", color = cfg.battery_color }
+    segs[#segs + 1] = { text = " · 充电中", color = charged }
   end
   return segs
 end
@@ -233,10 +238,9 @@ local function digest(value)
 end
 
 local function battery_tone(level)
-  if level == nil then return cfg.battery_color end
-  if level <= cfg.critical then return cfg.critical_color end
-  if level <= cfg.warning then return cfg.warning_color end
-  return cfg.battery_color
+  if level and level <= cfg.critical then return critical end
+  if level and level <= cfg.warning then return warning end
+  return charged
 end
 
 local function battery_text(battery, tint)
@@ -250,18 +254,16 @@ local function battery_ring(level, tint, size, width, key, center)
 end
 
 local function bolt(key, badge)
-  -- 胶囊里把闪电叠在环右下角，关掉数字也能看出是哪台设备在充电。
-  local w, h = badge and 22 or 12, badge and 22 or 16
-  return ui.canvas(w, h, function(g)
-    if badge then g:rect(12, 10, 10, 12, { corner = 5, color = "#000000" }) end
-    g:fill(badge and {{18.5, 11}, {13, 17}, {16.5, 17}, {15.5, 22}, {21, 15}, {17.5, 15}}
-      or {{8, 0}, {0, 9}, {5, 9}, {4, 16}, {12, 6}, {7, 6}}, { color = cfg.battery_color })
-  end, { key = key })
+  -- 闪电底面遮住右下角的圆环，前景按此处底色适配。展开时底面与图标一起迁移。
+  return ui.zstack { key = key, surface = "neutral", ui.canvas(badge and 10 or 12, badge and 12 or 16, function(g)
+    g:fill(badge and {{6.5, 1}, {1, 7}, {4.5, 7}, {3.5, 12}, {9, 5}, {5.5, 5}}
+      or {{8, 0}, {0, 9}, {5, 9}, {4, 16}, {12, 6}, {7, 6}}, { color = bolt_ink })
+  end) }
 end
 
 local function charging_only(id)
   -- 部分手柄只报充电状态，直接把闪电迁入读数区，不画虚假的电量环。
-  return ui.symbol("BatteryCharging", { key = "bolt:" .. id, size = 22, color = cfg.battery_color })
+  return ui.symbol("BatteryCharging", { key = "bolt:" .. id, size = 22, color = charged })
 end
 
 local function compact_ring(item)
@@ -269,12 +271,12 @@ local function compact_ring(item)
   if not item.battery then
     if item.charging then return charging_only(id) end
     -- 只有充电盒读数时保留设备图标，不把盒电量当作耳机电量或充电状态。
-    return ui.symbol(item.symbol, { key = "icon:" .. id, size = 16, color = cfg.accent })
+    return ui.symbol(item.symbol, { key = "icon:" .. id, size = 16, color = accent })
   end
   local ring = battery_ring(item.battery, battery_tone(item.battery), 22, 3, "ring:" .. id,
-    ui.symbol(item.symbol, { key = "icon:" .. id, size = 12, color = cfg.accent }))
+    ui.symbol(item.symbol, { key = "icon:" .. id, size = 12, color = accent }))
   if not item.charging then return ring end
-  return ui.zstack { ring, bolt("bolt:" .. id, true) }
+  return ui.zstack { align = "end", ring, bolt("bolt:" .. id, true) }
 end
 
 local function connected_view(dev, kind)
@@ -289,11 +291,11 @@ local function connected_view(dev, kind)
       battery_text(battery, color.primary),
     }
   else
-    compact_trailing = ui.text("已连接", { color = color.positive })
-    expanded_trailing = ui.symbol("Check", { size = 20, color = color.positive })
+    compact_trailing = ui.text("已连接", { color = C.positive })
+    expanded_trailing = ui.symbol("Check", { size = 20, color = C.positive })
   end
   return p.alert {
-    size = "s", icon = kind.symbol or "Bluetooth", color = cfg.accent, compact_title = true,
+    size = "s", icon = kind.symbol or "Bluetooth", color = accent, compact_title = true,
     title = dev.name, subtitle = "已连接 · " .. kind.label .. (dev.charging == true and " · 充电中" or ""),
     status = compact_trailing, trailing = expanded_trailing,
   }
@@ -301,7 +303,7 @@ end
 
 local function disconnected_view(dev, kind)
   return p.alert {
-    size = "s", icon = kind.symbol or "Bluetooth", color = color.secondary, background = color.surface,
+    size = "s", icon = kind.symbol or "Bluetooth", color = color.secondary, background = p.color.surface,
     title = dev.name, subtitle = kind.label .. "已断开连接", compact_title = true,
     status = ui.text("已断开", { color = color.tertiary }),
   }
@@ -379,13 +381,13 @@ local function device_row(item, height, paged)
   local id, level = (paged and "page:" or "") .. item.id, item.battery
   local tone = battery_tone(level)
   local side = math.min(height - 8, 44)
-  local icon = ui.symbol(item.symbol, { key = "icon:" .. id, size = side / 2, color = color.primary })
+  local icon = ui.symbol(item.symbol, { key = "icon:" .. id, size = side / 2 })
   local value = level and (item.approximate and "≈" or "") .. level .. "%"
   local reading = { spacing = 5, frame = { w = "fit" }, shrink = false }
   if item.charging then
     -- 流光由宿主在可见时推进，不改变代表真实电量的圆环。静态预览仍保留闪电。
     reading[1] = ui.canvas(24, 10, function(g)
-      local glow = g:linear_gradient(0, 0, 22, 0, {{0, "#00000000"}, {1, cfg.battery_color}})
+      local glow = g:linear_gradient(0, 0, 22, 0, {{0, "#00000000"}, {1, bolt_ink}})
       for x = 1, 17, 8 do
         g:fill({{x, 9}, {x + 3, 1}, {x + 6, 1}, {x + 3, 9}}, { color = glow })
       end
@@ -398,12 +400,12 @@ local function device_row(item, height, paged)
   end
   return ui.zstack { key = "row:" .. id, frame = { w = "fill", h = height },
     ui.canvas(340, height, function(g)
-      g:rect(0, 0, 340, height, { corner = 13, color = item.charging and cfg.battery_color or color.primary })
+      g:rect(0, 0, 340, height, { corner = 13, color = item.charging and cfg.battery_color or p.color.primary })
     end, { frame = { w = "fill", h = height }, opacity = item.charging and 0.11 or 0.08 }),
     ui.hstack { spacing = 12, padding = { left = 10, right = 14 }, frame = { w = "fill" },
       level and battery_ring(level, tone, side, 3, "ring:" .. id, icon) or icon,
       ui.vstack { align = "start", spacing = 1, frame = { w = "fill" },
-        ui.text(item.name:gsub("[\r\n]+", " "), { key = "row:name:" .. id, style = "title", color = color.primary,
+        ui.text(item.name:gsub("[\r\n]+", " "), { key = "row:name:" .. id, style = "title",
           frame = { w = "fill" }, scroll = { mode = "bounce", speed = 24, delay_ms = 1200 } }),
         ui.text(device_subtitle(item), { key = "row:kind:" .. id, style = "caption", color = color.secondary,
           scroll = { mode = "bounce", speed = 20, delay_ms = 1200 } }),
@@ -431,7 +433,7 @@ end
 local function battery_views(state)
   local active = state.devices
   if #active == 0 then
-    local icon = ui.symbol("Battery", { key = "icon", color = cfg.accent })
+    local icon = ui.symbol("Battery", { key = "icon", color = accent })
     return {
       compact = { leading = icon }, minimal = icon,
       expanded = { size = "s", leading = icon, center = p.titles("设备电量", "暂无设备") },
@@ -605,28 +607,28 @@ local function sync_battery(rows, force, quiet)
     battery_act:set(state)
   else
     battery_act = island.activity {
-      id = "battery", channel = "battery", priority = 25, accent = cfg.accent,
+      id = "battery", channel = "battery", priority = 25, accent = accent,
       state = state, view = battery_views,
     }
   end
   return true
 end
 
-island.preview(function(request)
+local function preview(request)
   if request.kind == "activity" and request.channel == "battery" then
-    return { view = battery_views { devices = sample_items() }, accent = cfg.accent }
+    return { view = battery_views { devices = sample_items() }, accent = accent }
   end
   if request.kind ~= "alert" then return end
   local dev = { name = "蓝牙耳机", battery = 82 }
   if request.channel == "connected" then
-    return { view = connected_view(dev, kinds.headphones), accent = cfg.accent }
+    return { view = connected_view(dev, kinds.headphones), accent = accent }
   elseif request.channel == "disconnected" then
-    return { view = disconnected_view(dev, kinds.headphones), accent = cfg.accent }
+    return { view = disconnected_view(dev, kinds.headphones), accent = accent }
   elseif request.channel == "battery_low" then
     local item = { id = "preview-low", name = "无线鼠标", kind = "mouse", battery = 15 }
-    return { view = low_alert_view(item, 2), accent = cfg.accent }
+    return { view = low_alert_view(item, 2), accent = accent }
   end
-end)
+end
 
 local function read_devices(refresh, settling_id)
   local rows, err = devices.list(refresh)
@@ -711,7 +713,7 @@ local function settle(event)
   alerts[id] = island.alert {
     id = (online and "device:on:" or "device:off:") .. id,
     channel = online and "connected" or "disconnected",
-    accent = cfg.accent,
+    accent = accent,
     view = online and connected_view(dev, kind) or disconnected_view(dev, kind),
     on_end = function() alerts[id] = nil end,
   }
@@ -740,6 +742,8 @@ if not watch then
   subscription:cancel()
   island.log.warn("订阅设备事件失败", err)
 end
+-- 首次订阅可能等待系统枚举设备。就绪后再声明预览，避免把初始化时间算入预览限时。
+island.preview(preview)
 
 -- 连接事件不可用时，仍可按周期刷新电量、修改设置并正常卸载。
 local function refresh_seconds()

@@ -3,10 +3,10 @@
 @id          stocks
 @name        股票与期货
 @description 轮播自选股票、指数与期货，展开查看当日涨跌、分时走势和盘口深度，设置到价和涨跌幅提醒
-@version     0.6.1
+@version     0.6.3
 @author      NodeLane
 @api         1
-@min_host    0.4.12
+@min_host    0.4.16
 @icon        stocks.store/icon.png
 @tags        财经 A股 港股 美股 期货 盯盘 自选 行情
 ==/IslandPlugin==
@@ -84,7 +84,16 @@ local ffi = require "ffi"
 local ui, p, f = island.ui, require "island.presentation", require "island.forms"
 local http, json = require "island.http", require "island.json"
 local sessions = require "sessions"
-local red, green, blue, amber, amber_text, gray = "#FF626D", "#36D69B", "#6AB6FF", "#F6C85FA8", "#F6C85FE0", p.color.secondary
+local C = ui.color
+local function series(seed) return C.adaptive(seed, { usage = "series" }) end
+-- 红涨绿跌是行情约定。读数和曲线分别适配，透明度只拼在原色上。
+local function quote_color(seed)
+    return { seed = seed, ink = C.adaptive(seed), line = series(seed) }
+end
+local up, down, flat = quote_color("#FF626D"), quote_color("#36D69B"), quote_color("#CAD2DF")
+local info, previous_quote = quote_color("#6AB6FF"), quote_color("#ACB5C6")
+local red, green, blue, gray = up.ink, down.ink, info.ink, C.text.secondary
+local amber, amber_text = series("#F6C85FA8"), C.adaptive("#F6C85FE0")
 local rows, focus, poll_sec, stock_src, mode, act, alert = {}, 1, 15, "sina"
 local detail, detail_page, hover_idx, alert_jump = false, 1, false, false
 local pending_qt, pending_sina, minutes, timer, rotation, refresh, open_detail, step_detail, cancel_minutes
@@ -851,7 +860,7 @@ local function crossed(row, old)
 end
 
 local function tint(change)
-    return change > 0 and red or change < 0 and green or "#CAD2DF"
+    return change > 0 and up or change < 0 and down or flat
 end
 
 local function percent(value)
@@ -889,11 +898,11 @@ local function text(value, style, color, key)
         transition = key and "numeric" or "fade" })
 end
 
-local function direction(q, color, code)
+local function direction(change, code)
     return ui.canvas(22, 20, function(g)
-        local stroke = { color = color, width = 2 }
-        if q.pct == 0 then g:line(3, 10, 19, 10, stroke); return end
-        local d = q.pct > 0 and 1 or -1
+        local stroke = { color = C.adaptive(tint(change).seed, { usage = "icon" }), width = 2 }
+        if change == 0 then g:line(3, 10, 19, 10, stroke); return end
+        local d = change > 0 and 1 or -1
         g:path({{2,10+6*d},{8,10-d},{12,10+2*d},{20,10-6*d}}, stroke)
         g:path({{13,10-6*d},{20,10-6*d},{20,10}}, stroke)
     end, { key = code .. ":direction" })
@@ -917,7 +926,7 @@ end
 
 local function notice(hits, discreet)
     local q, more = hits[1].row.q, #hits > 1
-    local color = more and blue or tint(q.pct)
+    local color = more and blue or tint(q.pct).ink
     local name = discreet and "自选行情" or q.name
     local title, detail
     if more or discreet then
@@ -1157,7 +1166,7 @@ local function nearest_point(points, tx)
     return lo
 end
 
-local function chart(row, color, h_idx)
+local function chart(row, tone, h_idx)
     local q, points = row.q, row.points
     if not q or not points then
         return ui.hstack { frame = { w = "fill", h = 136 }, spacing = 8,
@@ -1177,9 +1186,10 @@ local function chart(row, color, h_idx)
         end
         local function y(n) return high == low and 59 or 8 + (high - n) / (high - low) * 102 end
         local base, line, avg = y(q.prev), {}, {}
-        for x = 4, 316, 78 do g:line(x, 4, x, 114, { color = "#FFFFFF14" }) end
-        g:line(4, 59, 316, 59, { color = "#FFFFFF0C" })
-        for x = 4, 312, 8 do g:line(x, base, x + 4, base, { color = "#FFFFFF65" }) end
+        for x = 4, 316, 78 do g:line(x, 4, x, 114, { color = C.divider }) end
+        g:line(4, 59, 316, 59, { color = C.divider })
+        local baseline = { color = C.adaptive("#FFFFFF65", { usage = "stroke" }) }
+        for x = 4, 312, 8 do g:line(x, base, x + 4, base, baseline) end
         for i, pt in ipairs(points) do
             local px = 4 + pt[1] * 312
             line[i] = { px, y(pt[2]) }
@@ -1191,28 +1201,29 @@ local function chart(row, color, h_idx)
             for i, pt in ipairs(line) do fill[i] = pt end
             fill[#fill + 1] = { last[1], 118 }
             fill[#fill + 1] = { line[1][1], 118 }
-            g:fill(fill, { color = g:linear_gradient(0, 0, 0, 118, {{0, color .. "60"}, {1, color .. "00"}}) })
+            g:fill(fill, { color = g:linear_gradient(0, 0, 0, 118, {
+                {0, C.adaptive(tone.seed .. "60", { usage = "fill" })}, {1, tone.seed .. "00"} }) })
             if show_vwap and #avg > 1 then
                 g:path(avg, { color = amber, width = 1.25 })
             end
-            g:path(line, { color = color, width = 1.75 })
+            g:path(line, { color = tone.line, width = 1.75 })
         end
         if active_idx then
             local hp = line[active_idx]
-            local h_col = show_change and tint(h_pt[2] - q.prev) or color
-            g:rect(last[1] - 2, last[2] - 2, 4, 4, { color = color .. "90", corner = 2 })
-            g:line(hp[1], 3, hp[1], 115, { color = "#FFFFFF68", width = 1 })
-            g:line(4, hp[2], 316, hp[2], { color = h_col .. "48", width = 1 })
+            local hover = show_change and tint(h_pt[2] - q.prev) or tone
+            g:rect(last[1] - 2, last[2] - 2, 4, 4, { color = series(tone.seed .. "90"), corner = 2 })
+            g:line(hp[1], 3, hp[1], 115, { color = C.adaptive("#FFFFFF68", { usage = "stroke" }), width = 1 })
+            g:line(4, hp[2], 316, hp[2], { color = C.adaptive(hover.seed .. "48", { usage = "stroke" }), width = 1 })
             if show_vwap and h_pt[3] then
                 local ay = y(h_pt[3])
-                g:rect(hp[1] - 3, ay - 3, 6, 6, { color = amber_text, corner = 3 })
+                g:rect(hp[1] - 3, ay - 3, 6, 6, { color = series("#F6C85FE0"), corner = 3 })
             end
-            g:rect(hp[1] - 7, hp[2] - 7, 14, 14, { color = h_col .. "45", corner = 7 })
-            g:rect(hp[1] - 4, hp[2] - 4, 8, 8, { color = "#FFFFFF", corner = 4 })
-            g:rect(hp[1] - 2.5, hp[2] - 2.5, 5, 5, { color = h_col, corner = 2.5 })
+            g:rect(hp[1] - 7, hp[2] - 7, 14, 14, { color = hover.seed .. "45", corner = 7 })
+            g:rect(hp[1] - 4, hp[2] - 4, 8, 8, { color = C.text.primary, corner = 4 })
+            g:rect(hp[1] - 2.5, hp[2] - 2.5, 5, 5, { color = hover.line, corner = 2.5 })
         else
-            g:rect(last[1] - 6, last[2] - 6, 12, 12, { color = color .. "45", corner = 6 })
-            g:rect(last[1] - 3, last[2] - 3, 6, 6, { color = color, corner = 3 })
+            g:rect(last[1] - 6, last[2] - 6, 12, 12, { color = tone.seed .. "45", corner = 6 })
+            g:rect(last[1] - 3, last[2] - 3, 6, 6, { color = tone.line, corner = 3 })
         end
     end, {
         key = "chart:" .. row.code, transition = "none", frame = { w = "fill" },
@@ -1241,12 +1252,12 @@ local function chart(row, color, h_idx)
             ui.spacer(4), text(l3, "caption", gray) } }
 end
 
-local function position_bar(key, w, h, lo, hi, base, cur, bar_color)
+local function position_bar(key, w, h, lo, hi, base, cur, tone)
     local track_y, track_h = math.floor((h - 4) / 2), 4
     local pad, dot_r = math.max(3, h / 2), h / 2
     local inner = w - pad * 2
     return ui.canvas(w, h, function(g)
-        g:rect(0, track_y, w, track_h, { color = "#FFFFFF16", corner = 2 })
+        g:rect(0, track_y, w, track_h, { color = C.divider, corner = 2 })
         local span = hi - lo
         local cur_t = span > 0 and clamp01((cur - lo) / span) or 0.5
         local cur_x = pad + cur_t * inner
@@ -1254,14 +1265,14 @@ local function position_bar(key, w, h, lo, hi, base, cur, bar_color)
             local base_t = span > 0 and clamp01((base - lo) / span) or 0.5
             local base_x = pad + base_t * inner
             local sx, sw = math.min(base_x, cur_x), math.abs(cur_x - base_x)
-            if sw >= 1 then g:rect(sx, track_y, sw, track_h, { color = bar_color .. "B8", corner = 2 }) end
+            if sw >= 1 then g:rect(sx, track_y, sw, track_h, { color = series(tone.seed .. "B8"), corner = 2 }) end
             local inside = base >= lo and base <= hi
-            g:rect(base_x - 1, 1, 2, h - 2, { color = inside and "#FFFFFFA8" or "#FFFFFF45", corner = 1 })
+            g:rect(base_x - 1, 1, 2, h - 2, { color = series(inside and "#FFFFFFA8" or "#FFFFFF45"), corner = 1 })
         elseif cur_x > pad then
-            g:rect(pad, track_y, cur_x - pad, track_h, { color = bar_color .. "A8", corner = 2 })
+            g:rect(pad, track_y, cur_x - pad, track_h, { color = series(tone.seed .. "A8"), corner = 2 })
         end
-        g:rect(cur_x - dot_r, 0, h, h, { color = bar_color .. "45", corner = dot_r })
-        g:rect(cur_x - dot_r * 0.5, dot_r * 0.5, dot_r, dot_r, { color = bar_color, corner = dot_r * 0.5 })
+        g:rect(cur_x - dot_r, 0, h, h, { color = tone.seed .. "45", corner = dot_r })
+        g:rect(cur_x - dot_r * 0.5, dot_r * 0.5, dot_r, dot_r, { color = tone.line, corner = dot_r * 0.5 })
     end, { key = key, transition = "none" })
 end
 
@@ -1273,14 +1284,15 @@ local function gauge_head(left_lbl, left_col, mid_lbl, mid_col, right_lbl, right
     }
 end
 
-local function depth_page(row, color, vwap)
+local function depth_page(row, tone, vwap)
+    local color = tone.ink
     local q, code, is_stock = row.q, row.code, row.market.kind == "stock"
     local show_change = has_change(row)
     local range_gauge = ui.vstack { spacing = 5, frame = { w = "fill" },
         gauge_head("低 " .. amount(q, q.low), gray,
-            string.format("振幅 %.2f%%", q.amp or 0), "#CAD2DF",
+            string.format("振幅 %.2f%%", q.amp or 0), flat.ink,
             "高 " .. amount(q, q.high), gray),
-        position_bar("range-bar:" .. code, 210, 10, q.low, q.high, q.prev, q.last, color) }
+        position_bar("range-bar:" .. code, 210, 10, q.low, q.high, q.prev, q.last, tone) }
 
     local book_gauge
     local total = (q.book_b or 0) + (q.book_a or 0)
@@ -1291,14 +1303,14 @@ local function depth_page(row, color, vwap)
             mid_lbl = string.format(wb == 0 and "委比 0%%" or "委比 %+.0f%%", wb)
             mid_col = wb > 0 and red or wb < 0 and green or gray
         else
-            mid_lbl, mid_col = "价差 " .. amount(q, math.max(0, q.ask - q.bid)), "#CAD2DF"
+            mid_lbl, mid_col = "价差 " .. amount(q, math.max(0, q.ask - q.bid)), flat.ink
         end
         local ratio = total > 0 and math.max(0.08, math.min(0.92, (q.book_b or 0) / total)) or 0.5
         local bar = ui.canvas(210, 10, function(g)
             local sx = math.floor(4 + ratio * 202 + 0.5)
-            g:rect(0, 3, math.max(4, sx - 1), 4, { color = red .. "C8", corner = 2 })
-            g:rect(math.min(206, sx + 1), 3, math.max(4, 209 - sx), 4, { color = green .. "C8", corner = 2 })
-            g:rect(sx - 1, 1, 2, 8, { color = "#FFFFFFB8", corner = 1 })
+            g:rect(0, 3, math.max(4, sx - 1), 4, { color = series(up.seed .. "C8"), corner = 2 })
+            g:rect(math.min(206, sx + 1), 3, math.max(4, 209 - sx), 4, { color = series(down.seed .. "C8"), corner = 2 })
+            g:rect(sx - 1, 1, 2, 8, { color = series("#FFFFFFB8"), corner = 1 })
         end, { key = "book-bar:" .. code, transition = "none" })
         local bid_lbl = q.bid and ("买 " .. amount(q, q.bid)) or "买 —"
         local ask_lbl = q.ask and ("卖 " .. amount(q, q.ask)) or "卖 —"
@@ -1310,7 +1322,7 @@ local function depth_page(row, color, vwap)
         book_gauge = ui.vstack { spacing = 5, frame = { w = "fill" },
             gauge_head("52周 " .. amount(q, q.wk52_l), gray,
                 string.format("位置 %.0f%%", pos), blue, amount(q, q.wk52_h), gray),
-            position_bar("book-bar:" .. code, 210, 10, q.wk52_l, q.wk52_h, nil, q.last, blue) }
+            position_bar("book-bar:" .. code, 210, 10, q.wk52_l, q.wk52_h, nil, q.last, info) }
     else
         local base_lbl = is_stock and "昨 " or "结 "
         local lo, hi = math.min(q.prev, q.open, q.last), math.max(q.prev, q.open, q.last)
@@ -1318,7 +1330,7 @@ local function depth_page(row, color, vwap)
             gauge_head(base_lbl .. amount(q, q.prev), gray,
                 show_change and ("涨跌 " .. change_amount(q, q.last)) or row.now.label, color,
                 "开 " .. amount(q, q.open), gray),
-            position_bar("book-bar:" .. code, 210, 10, lo, hi, q.prev, q.last, color) }
+            position_bar("book-bar:" .. code, 210, 10, lo, hi, q.prev, q.last, tone) }
     end
 
     local cells = {}
@@ -1330,22 +1342,22 @@ local function depth_page(row, color, vwap)
         } or text(label, "caption", gray)
         cells[idx] = ui.vstack { align = "start", spacing = 2, padding = { x = 8, y = 5 },
             frame = { w = 140, h = 42 }, head,
-            text(value, "metric", val_color, "d" .. idx .. ":" .. code) }
+            text(value, "metric", value == "—" and gray or val_color, "d" .. idx .. ":" .. code) }
     end
 
     if not is_stock then
         local is_nf = row.market.kind == "nf"
         local unit = is_nf and "手" or ""
-        add(1, is_nf and "结算均价" or "分时均价", vwap and amount(q, vwap) or "—", vwap and amber_text or gray)
+        add(1, is_nf and "结算均价" or "分时均价", vwap and amount(q, vwap) or "—", amber_text)
         if not show_change then
             add(2, "最近报价", amount(q, q.last), color)
         elseif vwap and vwap > 0 then
             local diff = q.last - vwap
             local col = diff > 0 and red or diff < 0 and green or gray
             add(2, "均价偏离", (diff > 0 and "+" or "") .. amount(q, diff), col, percent(diff / vwap * 100), col)
-        else add(2, "均价偏离", "—", gray) end
-        add(3, "成交量", q.vol and compact_num(q.vol, unit) or "—", q.vol and nil or gray)
-        add(4, "持仓量", q.oi and compact_num(q.oi, unit) or "—", q.oi and nil or gray)
+        else add(2, "均价偏离", "—") end
+        add(3, "成交量", compact_num(q.vol, unit))
+        add(4, "持仓量", compact_num(q.oi, unit))
         if q.oi_diff then
             add(5, "日增仓", signed_compact(q.oi_diff, "手"),
                 q.oi_diff > 0 and red or q.oi_diff < 0 and green or gray)
@@ -1365,8 +1377,8 @@ local function depth_page(row, color, vwap)
             add(6, "昨结算", amount(q, q.prev), nil, "开 " .. amount(q, q.open), gray)
         end
     else
-        add(1, "成交额", q.turnover and compact_num(q.turnover, "") or "—", q.turnover and nil or gray)
-        add(2, "成交量", q.vol and compact_num(q.vol, row.market == cn and "手" or "股") or "—", q.vol and nil or gray)
+        add(1, "成交额", compact_num(q.turnover, ""))
+        add(2, "成交量", compact_num(q.vol, row.market == cn and "手" or "股"))
         if q.turnover_rate then add(3, "换手率", string.format("%.2f%%", q.turnover_rate))
         else add(3, "日内振幅", string.format("%.2f%%", q.amp or 0)) end
         if vwap and vwap > 0 then
@@ -1413,21 +1425,21 @@ local function row_status(entry)
     return stale, status, stamp
 end
 
-local function chart_page(row, color, h_idx)
+local function chart_page(row, tone, h_idx)
     local q, stats = row.q, nil
     if q then
         local show_change = has_change(row)
         local function stat(label, value)
             return ui.hstack { text(label, "caption", gray), ui.spacer(6),
-                text(amount(q, value), "metric", show_change and tint(value - q.prev) or gray) }
+                text(amount(q, value), "metric", show_change and tint(value - q.prev).ink or gray) }
         end
         local base_label = row.market.kind == "stock" and "昨收" or "昨结"
         stats = ui.vstack { spacing = 9, frame = { w = "fit", min_w = 90 },
             stat("最高", q.high), stat("今开", q.open), stat(base_label, q.prev), stat("最低", q.low),
             ui.hstack { text("振幅", "caption", gray), ui.spacer(6),
-                text(string.format("%.2f%%", q.amp or 0), "metric", "#CAD2DF") } }
+                text(string.format("%.2f%%", q.amp or 0), "metric", flat.ink) } }
     end
-    return ui.hstack { key = "chart-page", spacing = 16, frame = { w = "fill" }, chart(row, color, h_idx), stats }
+    return ui.hstack { key = "chart-page", spacing = 16, frame = { w = "fill" }, chart(row, tone, h_idx), stats }
 end
 
 local function overview_item(entry, columns)
@@ -1439,12 +1451,12 @@ local function overview_item(entry, columns)
         or entry.muted and ui.symbol("QuietHours", { size = 10, color = gray, shrink = false }) or nil
     local title = ui.text(name, { style = "label", frame = { w = "fill" } })
     local price_node = q and ui.text(amount(q, q.last), { key = "lp:" .. code, style = "metric",
-        color = stale and "#CDD4E0" or nil, transition = "numeric", shrink = false })
-    local color = has_change(entry) and tint(q.pct)
+        color = stale and gray or nil, transition = "numeric", shrink = false })
+    local color = has_change(entry) and tint(q.pct).ink
     local pct = color and ui.text(percent(q.pct), { key = "lpct:" .. code,
         style = columns == 1 and "metric" or "caption", color = color, transition = "numeric", shrink = false }) or nil
     local avg = q and entry.market.kind ~= "stock" and q.avg and ("均" .. amount(q, q.avg))
-    local status_color = stale and p.color.warning or gray
+    local status_color = stale and C.warning or gray
     if columns == 1 then
         -- 固定右侧读数列，长名称只占左侧余宽；缺报时仍保留代码和状态。
         local base = q and (entry.market.kind == "stock" and "昨收 " or "昨结 ") .. amount(q, q.prev)
@@ -1494,7 +1506,7 @@ local function overview_screen(s, trailing)
 
     local ring = ui.zstack { frame = { w = header, h = header },
         ui.canvas(56, 56, function(g)
-            g:arc(28, 28, 23, -90, 360, { width = 4.5, color = "#FFFFFF16" })
+            g:arc(28, 28, 23, -90, 360, { width = 4.5, color = C.divider })
             local angle = -90
             local function seg(n, col)
                 if n <= 0 then return end
@@ -1502,9 +1514,9 @@ local function overview_screen(s, trailing)
                 g:arc(28, 28, 23, angle, sweep, { width = 4.5, color = col })
                 angle = angle + sweep
             end
-            seg(up_cnt, red)
-            seg(down_cnt, green)
-            seg(flat_cnt, "#8A94A6")
+            seg(up_cnt, up.line)
+            seg(down_cnt, down.line)
+            seg(flat_cnt, series("#8A94A6"))
         end, { key = "breadth-ring", transition = "none", frame = { w = header, h = header } }),
         text(tostring(count), "metric"),
     }
@@ -1539,16 +1551,17 @@ local function overview_screen(s, trailing)
                 local entry = s.rows[idx]
                 local pct = has_change(entry) and entry.q.pct or 0
                 local focused = idx == s.focus
-                local color = tint(pct)
-                local fill = pct == 0 and "#FFFFFF0B" or string.format("%s%02X", color,
+                local seed = tint(pct).seed
+                local fill = pct == 0 and "#FFFFFF0B" or string.format("%s%02X", seed,
                     math.floor(22 + math.min(1, math.abs(pct) / 3) * 52 + 0.5))
-                local inset = focused and 1.2 or 0
+                g:rect(x, y, w, h, { corner = 8.5, color = C.adaptive(fill, { usage = "fill" }) })
                 if focused then
-                    g:rect(x, y, w, h, { corner = 8.5, color = color .. "98" })
-                    g:rect(x + inset, y + inset, w - 2 * inset, h - 2 * inset, { corner = 7.3, color = "#0E121B" })
+                    -- 只描边，避免用深色实心矩形挖空时改变读数的底色。
+                    local l, t, r, b = x + 0.6, y + 0.6, x + w - 0.6, y + h - 0.6
+                    g:path({{l + 6,t}, {r - 6,t}, {r,t + 6}, {r,b - 6}, {r - 6,b}, {l + 6,b}, {l,b - 6}, {l,t + 6}},
+                        { closed = true, width = 1.2, color = C.adaptive(seed .. "98", { usage = "stroke" }) })
                 end
-                g:rect(x + inset, y + inset, w - 2 * inset, h - 2 * inset, { corner = 8.5 - inset, color = fill })
-                g:rect(x + 4, y + 8, 2.5, h - 16, { corner = 1.25, color = color .. (pct == 0 and "36" or "E0") })
+                g:rect(x + 4, y + 8, 2.5, h - 16, { corner = 1.25, color = series(seed .. (pct == 0 and "36" or "E0")) })
             end
         end, { key = "ov-bg:" .. page_start, transition = "none" })
 
@@ -1559,7 +1572,8 @@ local function overview_screen(s, trailing)
                 local tile_body, rname = overview_item(s.rows[i], columns)
                 row_cells[#row_cells + 1] = ui.button(tile_body, function() open_detail(i) end, {
                     key = "item:" .. s.rows[i].code,
-                    accent = "#00000000",
+                    style = "plain",
+                    coverage = "bounds",
                     accessible_name = "查看" .. rname,
                     frame = { w = w, h = h },
                     shrink = false,
@@ -1585,7 +1599,7 @@ local function overview_screen(s, trailing)
         bottom = pages[1]
     end
 
-    local dom_color = up_cnt > down_cnt and red or down_cnt > up_cnt and green or blue
+    local dom_color = up_cnt > down_cnt and up.seed or down_cnt > up_cnt and down.seed or info.seed
     return {
         size = "xl", header_height = header, leading = ring, center = head, trailing = trailing, bottom = bottom,
         background = ui.canvas(480, 260, function(g)
@@ -1619,12 +1633,13 @@ local function view(s)
     end
     local q, code, show_change = row.q, row.code, has_change(row)
     local stale, status, stamp = row_status(row)
-    local color = show_change and tint(q.pct) or "#ACB5C6"
+    local tone = show_change and tint(q.pct) or previous_quote
+    local color = q and tone.ink or gray
     local name = q and q.name or row.name or display(code, row.ticker)
     local price_text = q and amount(q, q.last) or "—"
     local pct = show_change and text(percent(q.pct), "metric", color, code .. ":pct") or nil
     local reading = pct or text(row.now.live and status or row.now.label, "caption", gray)
-    local mark = show_change and direction(q, color, code)
+    local mark = show_change and direction(q.pct, code)
         or ui.symbol(stale and "History" or "Clock", { key = code .. ":old", size = 16, color = gray })
     local compact = { leading = ui.hstack { spacing = 5, mark,
         ui.text(name, { key = code .. ":name", frame = { max_w = 78 } }),
@@ -1661,8 +1676,8 @@ local function view(s)
         ui.button(ui.hstack { spacing = 3, ui.symbol("ChevronLeft", { size = 12 }), text("总览", "caption") },
             close_detail, { key = "back", accessible_name = "返回自选总览", frame = { w = 62, h = 20 } }),
         ui.button(ui.hstack { spacing = 3,
-            ui.symbol(row.muted and "QuietHours" or "Bell", { size = 12, color = on and blue or gray }),
-            text(row.muted and "静音" or on and "提醒" or "盯盘", "caption", on and blue or gray) },
+            ui.symbol(row.muted and "QuietHours" or "Bell", { size = 12 }),
+            text(row.muted and "静音" or on and "提醒" or "盯盘", "caption") },
             function()
                 if on then row.muted = true
                 else
@@ -1670,7 +1685,8 @@ local function view(s)
                     if not configured then row.quick = true end
                 end
                 act:set {}
-            end, { key = code .. ":" .. label, accessible_name = label, selected = not not on, frame = { w = 62, h = 20 } }),
+            end, { key = code .. ":" .. label, accessible_name = label, selected = not not on,
+                accent = on and blue or nil, frame = { w = 62, h = 20 } }),
     }
 
     local vwap = live_vwap(row)
@@ -1680,7 +1696,7 @@ local function view(s)
     local title
     if h_pt then
         local h_diff = h_pt[2] - q.prev
-        local h_col = show_change and tint(h_diff) or color
+        local h_col = show_change and tint(h_diff).ink or color
         local h_avg = show_avg and h_pt[3] or nil
         local sub = { spacing = 8,
             text(display(code, row.ticker) .. (q.unit and "  " .. q.unit or ""), "caption", gray),
@@ -1698,14 +1714,15 @@ local function view(s)
             ui.hstack { spacing = 7,
                 ui.text(name, { key = code .. ":name", style = "title", frame = { w = "fill", min_w = 48 } }),
                 ui.text(amount(q, h_pt[2]), { key = code .. ":price", style = "title", color = h_col, transition = "none" }),
-                mark,
+                -- 悬停时标题箭头和读数都相对昨收，胶囊仍显示最新行情。
+                show_change and direction(h_diff, code) or mark,
                 show_change and ui.text(percent(h_diff / q.prev * 100), { key = code .. ":pct", style = "metric", color = h_col, transition = "none" }) or nil },
             ui.hstack(sub),
         }
     else
         local sub = { spacing = 7, text(display(code, row.ticker) .. (q and q.unit and " " .. q.unit or ""), "caption", gray) }
         if count > 1 then sub[#sub + 1] = text(s.focus .. "/" .. count, "caption", gray) end
-        sub[#sub + 1] = text(status, "subtitle", stale and p.color.warning or gray)
+        sub[#sub + 1] = text(status, "subtitle", stale and C.warning or gray)
         if stamp ~= "" then sub[#sub + 1] = text(stamp, "caption", gray) end
         if show_avg and vwap then
             sub[#sub + 1] = text("均 " .. amount(q, vwap), "caption", amber_text, code .. ":avg")
@@ -1721,7 +1738,7 @@ local function view(s)
             ui.hstack(sub),
         }
     end
-    local c_page = chart_page(row, color, s.hover)
+    local c_page = chart_page(row, tone, s.hover)
     local init_dp = math.max(1, math.min(2, s.detail_page or 1))
     local bottom = q and ui.pager {
         key = "detail:" .. code, initial_page = init_dp,
@@ -1729,14 +1746,14 @@ local function view(s)
             detail_page = pg
             act:set { detail_page = pg }
         end,
-        c_page, depth_page(row, color, vwap),
+        c_page, depth_page(row, tone, vwap),
     } or c_page
     return {
         active = active, compact = compact, minimal = mark,
         expanded = { size = "xl", header_height = header, leading = leading, center = title, trailing = detail_trailing,
             bottom = bottom,
             background = ui.canvas(480, 260, function(g)
-                g:rect(0, 0, 480, 260, { color = g:radial_gradient(150, 0, 340, {{0, color .. "28"}, {1, "#080B11"}}) })
+                g:rect(0, 0, 480, 260, { color = g:radial_gradient(150, 0, 340, {{0, tone.seed .. "28"}, {1, "#080B11"}}) })
             end),
         },
     }
@@ -1965,7 +1982,7 @@ local function finish_round(round)
     act:set { busy = false, hover = hover_idx }
     if #hits > 0 then
         alert = island.alert { id = "threshold", channel = "threshold", duration = 5,
-            accent = tint(hits[1].row.q.pct), view = notice(hits, island.settings.discreet),
+            accent = tint(hits[1].row.q.pct).ink, view = notice(hits, island.settings.discreet),
             on_click = function()
                 alert_jump = mode ~= "expanded"
                 open_detail(hits[1].index)

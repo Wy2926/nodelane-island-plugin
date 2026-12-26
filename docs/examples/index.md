@@ -26,7 +26,7 @@ Copy-Item .\sdk\examples\pomodoro.lua .\target\examples\
 
 ## 随手记
 
-宿主 0.4.7 起可在插件商店搜索「随手记」，也可[导入](../guide/publish.md#本地导入) `packages/notes-0.2.2.island`。用 Debug 或 `dev-tools` 宿主联调 `ui.text_editor` 时，复制入口和图标：
+宿主 0.4.15 起可[导入](../guide/publish.md#本地导入) `packages/notes-0.2.4.island`。用 Debug 或 `dev-tools` 宿主联调 `ui.text_editor` 时，复制入口和图标：
 
 ```powershell
 $dir = '.\target\dev\notes'
@@ -36,7 +36,8 @@ Copy-Item .\plugins\notes\assets\icon.png "$dir\notes.store"
 & $island --dev-plugins .\target\dev
 ```
 
-- **记录**：空列表单击或用键盘展开即可输入。点「＋」按默认类型连续新建，长按新建另一种。打开已有记录时点正文开始写，出现黄色边框和「编辑中」即表示正文已获得焦点。`Enter` 换行，`Ctrl+Enter` 保存并返回列表，`Tab`、`Esc` 或失焦也会保存。
+- **记录**：空列表单击或用键盘展开即可输入。点「＋」按默认类型连续新建，长按新建另一种。打开已有记录时点正文开始写。正文是否获得焦点以「编辑中」和光标为准，背景框是否可见由主题决定。`Enter` 换行。按 `Ctrl+Enter` 保存后，宿主 0.4.15 会收起，0.4.16 起保持展开并返回列表。`Tab`、`Esc` 或失焦也会保存。
+- **快速重开**：如果在旧稿上继续写，或随手记无法确认你打开的是哪一版，保存时会保留原记录，把改动另存为普通便签。看到「改动已另存为便签」时，点「查看」可继续编辑新便签。原记录的置顶、待办状态和提醒都不会复制过去。
 - **翻页**：多条记录时，顶栏显示记录和待办数量或置顶内容。下方列表每页最多三行，滚轮或上下拖动翻页。记录较多时，在末页点「更早记录」或「较新记录」切换分组。从编辑或提醒页返回时恢复原页。
 - **置顶**：点任一行的图钉即可换钉，再点取消。横排胶囊默认显示未完成待办数，没有待办时显示便签数；置顶后显示首行，过长时往返滚动，可在设置中隐藏。
 - **提醒**：长按记录、点已有时间或编辑页的铃铛。只选时间提醒一次，已过的时刻顺延到明天。多选星期即每周重复，可快捷选择周一至五、周末或每天。点「保存」生效；空白草稿要写入正文才会计时。
@@ -47,7 +48,7 @@ Copy-Item .\plugins\notes\assets\icon.png "$dir\notes.store"
 
 ## 系统通知
 
-宿主 0.4.7 起可[导入](../guide/publish.md#本地导入) `packages/notifications-0.1.5.island`。插件接收未被专属插件或指定来源订阅处理的 Windows 通知，首次加载不补发历史消息。开发时按以下命令装配[应用辅助模块](../modules/apps.md)、剪贴板模块和图标：
+宿主 0.4.15 起可[导入](../guide/publish.md#本地导入) `packages/notifications-0.1.6.island`。插件接收未被专属插件或指定来源订阅处理的 Windows 通知，首次加载不补发历史消息。开发时按以下命令装配[应用辅助模块](../modules/apps.md)、剪贴板模块和图标：
 
 ```powershell
 cargo build --release --locked -p island-apps -p island-clipboard

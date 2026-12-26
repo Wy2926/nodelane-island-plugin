@@ -3,10 +3,10 @@
 @id          bilibili
 @name        哔哩哔哩
 @description 扫码登录 B 站，查看等级、经验和未读消息详情，支持每日签到
-@version     0.1.16
+@version     0.1.18
 @author      NodeLane
 @api         1
-@min_host    0.4.4
+@min_host    0.4.15
 @icon        bilibili.store/icon.png
 @tags        消息 哔哩哔哩 B站 签到
 ==/IslandPlugin==
@@ -34,13 +34,14 @@ new = { kind = "alert", label = "多类消息汇总", level = "banner", descript
 ]]
 local http, bili = require "island.http", require "island.bilibili"
 local ui, p, prefs = island.ui, require "island.presentation", island.prefs
-local pink, red, muted = "#FF80A5", "#DC2434", p.color.secondary
+local C = ui.color
+local pink, gold, muted = C.adaptive("#FF80A5"), C.adaptive("#FFBE55"), C.text.secondary
 local categories = {
     { "at", "@我的", "@", pink },
-    { "whisper", "私信", "Mail", "#64B5FF" },
-    { "reply", "回复", "\u{E8BD}", "#53DDB2" },
-    { "like", "点赞", "HeartFill", "#FF7481" },
-    { "sys_msg", "系统", "Bell", "#FFBE55" },
+    { "whisper", "私信", "Mail", C.adaptive("#64B5FF") },
+    { "reply", "回复", "\u{E8BD}", C.adaptive("#53DDB2") },
+    { "like", "点赞", "HeartFill", C.adaptive("#FF7481") },
+    { "sys_msg", "系统", "Bell", gold },
 }
 local cfg, jobs, s = island.settings, {}, { counts = {} }
 local slot, token, act, alert, tick, page, notice, scan
@@ -98,9 +99,8 @@ end
 
 local function badge(n, quiet)
     local w = n < 10 and 19 or n < 100 and 25 or 33
-    return ui.zstack { frame = { w = w, h = 19 },
-        ui.progress(1, { color = quiet and "#48484A" or red, frame = { w = w, h = 19 } }),
-        ui.text(n > 99 and "99+" or tostring(n), { style = "caption", color = "#FFFFFF", transition = "numeric" }),
+    return ui.zstack { surface = quiet and "neutral" or "destructive", frame = { w = w, h = 19 },
+        ui.text(n > 99 and "99+" or tostring(n), { style = "caption", transition = "numeric" }),
     }
 end
 
@@ -261,7 +261,7 @@ end
 -- 直接点内容跳转，透明底保留整行命中区和键盘操作。
 local function link(content, id, item, row)
     return ui.button(ui.vstack { align = "start", frame = { w = "fill" }, content },
-        function() open(item[1], row) end, { key = id, frame = { w = "fill" }, accent = "#FFFFFF00",
+        function() open(item[1], row) end, { key = id, frame = { w = "fill" }, style = "plain",
             accessible_name = "在哔哩哔哩查看" .. item[2] .. (row and "，" .. row.author or "") })
 end
 
@@ -279,8 +279,8 @@ local function detail(state)
     if photo then header = ui.hstack { spacing = 8, photo, header } end
     -- 滚动正文必须独占底栏。两行内的短消息可点正文，有引用时为换行预留一行。
     local short = #body:gsub("[\128-\191]", "") <= (row.quote == "" and 40 or 20)
-    local bottom = short and link(ui.text(body, { style = "subtitle", color = "#FFFFFF", lines = 2 }),
-        "body:" .. id, item, row) or ui.scroll_text(body, { key = "body:" .. id, style = "subtitle", color = "#FFFFFF" })
+    local bottom = short and link(ui.text(body, { style = "subtitle", color = C.text.primary, lines = 2 }),
+        "body:" .. id, item, row) or ui.scroll_text(body, { key = "body:" .. id, style = "subtitle", color = C.text.primary })
     -- 按每行约 44 个半角字符估算两行、五行的档位，实际折行和滚动交给宿主。
     local width = #body:gsub("[\194-\244][\128-\191]+", "  ")
     return { size = width <= 88 and "m" or width <= 220 and "l" or "xl", leading = back(state.focus),
@@ -305,7 +305,7 @@ local function message_list(state, entries, first, in_alert)
         rows[#rows + 1] = ui.button(content, function()
             if in_alert then open(item[1], row) else show(state.focus, entry) end
         end, { key = "row:" .. item[1] .. ":" .. row.id, frame = { w = "fill", h = 44 },
-            accessible_name = item[2] .. "，" .. title })
+            style = "plain", accessible_name = item[2] .. "，" .. title })
     end
     return ui.vstack(rows)
 end
@@ -354,7 +354,7 @@ end
 -- 头像与账号信息各自铺满点击区，右侧操作独立响应。
 local function home_link(key, content)
     return ui.button(content, function() open("home") end, { key = key, frame = { w = "fill", h = 56 },
-        accent = "#FFFFFF00", accessible_name = "打开哔哩哔哩官网" })
+        style = "plain", accessible_name = "打开哔哩哔哩官网" })
 end
 
 local function overview(state, total)
@@ -393,20 +393,20 @@ local function overview(state, total)
                     accessible_name = title .. (n > 0 and ("，" .. n .. " 条未读") or "") }),
                 n > 0 and ui.vstack { badge(n, key == "like" and cfg.quiet_likes), ui.spacer() } or nil,
             },
-            ui.text(title, { style = "subtitle", color = n > 0 and "#FFFFFF" or muted }),
+            ui.text(title, { style = "subtitle", color = n > 0 and C.text.primary or muted }),
         }
     end
     local sign_frame = { w = 48, h = 26 }
-    local mark = state.signed and ui.zstack { frame = sign_frame, ui.text("已签到", { style = "subtitle", color = "#53DDB2" }) }
+    local mark = state.signed and ui.zstack { frame = sign_frame, ui.text("已签到", { style = "subtitle", color = C.positive }) }
         or ui.button(ui.text("签到", { style = "subtitle", color = pink }), sign, { key = "sign", frame = sign_frame,
             accessible_name = "今日签到", loading = state.signing, accent = pink })
     local read_all = ui.button(ui.hstack { spacing = 4,
-        ui.symbol("Check", { size = 13 }), ui.text("全部已读", { style = "subtitle", color = "#FFFFFF" }),
+        ui.symbol("Check", { size = 13 }), ui.text("全部已读", { style = "subtitle" }),
     }, function() read(); publish() end, { key = "read:all", frame = { w = 84, h = 26 },
         disabled = unread == 0, accessible_name = "将全部消息标为已读" })
     local exp = state.exp and ("经验 " .. state.exp .. (state.next_exp and " / " .. state.next_exp or ""))
     local progress = (state.level or exp) and ui.hstack { spacing = 8,
-        state.level and ui.text("Lv." .. state.level, { style = "label", color = "#FFBE55", shrink = false }),
+        state.level and ui.text("Lv." .. state.level, { style = "label", color = gold, shrink = false }),
         exp and ui.text(exp, { style = "label", color = muted }),
     }
     local face = state.large or large
@@ -422,6 +422,13 @@ local function overview(state, total)
     }
 end
 
+-- 用底面的配套前景描内环，保留直径 6 DIP 的实心圆。底面不参与命中，分页 Key 留在画布上。
+local unread_dot = ui.zstack { surface = "destructive", frame = { w = 10, h = 10 },
+    ui.canvas(10, 10, function(g)
+        g:arc(5, 5, 4, 0, 360, { width = 2, color = C.text.primary })
+    end, { key = "counter" }),
+}
+
 local function inbox(state)
     local total = 0
     for _, n in pairs(state.counts) do total = total + n end
@@ -430,9 +437,7 @@ local function inbox(state)
     -- 展开时头像与红点一起迁入卡片，点红点仍可直达最近消息。
     local icon = ui.zstack { key = "avatar", align = "end", frame = { w = "fit", h = 22 },
         state.small or small,
-        active and ui.vstack {
-            ui.progress(1, { key = "counter", color = red, frame = { w = 8, h = 8 } }), ui.spacer(),
-        } or nil,
+        active and ui.vstack { unread_dot, ui.spacer() } or nil,
     }
     return {
         active = active,
@@ -474,11 +479,9 @@ local function notification(state, fresh)
     if key == "like" or row.vip == 1 then
         leading = photo
     elseif photo then
-        leading = corner_badge(photo, ui.zstack {
-            ui.progress(1, { color = "#000000", frame = { w = 24, h = 24 } }),
-            ui.progress(1, { color = color, frame = { w = 20, h = 20 } }),
-            key == "at" and ui.text("@", { style = "metric", color = "#210911" })
-                or ui.symbol(icon, { size = 13, color = "#071928" }),
+        leading = corner_badge(photo, ui.zstack { surface = "neutral", frame = { w = 24, h = 24 },
+            key == "at" and ui.text("@", { style = "metric", color = color })
+                or ui.symbol(icon, { size = 13, color = color }),
         })
     else leading = p.badge(icon, color) end
     local sub = verbs[key] .. " · " .. (count > 1 and ("共 " .. count .. " 条") or stamp(row))
@@ -492,7 +495,7 @@ local function notification(state, fresh)
         }
     else
         size = "m"
-        bottom = ui.text(row.text, { style = "subtitle", color = "#FFFFFF", lines = 2 })
+        bottom = ui.text(row.text, { style = "subtitle", color = C.text.primary, lines = 2 })
     end
     return { channel = key, accent = color, on_click = function() open(key, row) end, view = {
         compact = { leading = ui.hstack { spacing = 6, sender(state, key, row, 20) or glyph(item, 16),

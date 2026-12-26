@@ -6,68 +6,48 @@ local fmt = require "format"
 local skins = require "skins"
 local p = require "island.presentation"
 
-local ui = island.ui
-local color = p.color
-local GOLD, ICE, GREEN, AMBER, CORAL = "#FFD479", "#D9F2FF", "#30D158", "#FF9F0A", "#FF6B6B"
+local ui, C = island.ui, island.ui.color
+local color = C.text
+local with_alpha, disc = skins.with_alpha, skins.disc
+local GREEN, AMBER, CORAL = C.adaptive("#30D158"), C.adaptive("#FF9F0A"), C.adaptive("#FF6B6B")
+local function icon_color(seed)
+  return C.adaptive(seed, { usage = "icon" })
+end
+local GOLD, ICE = icon_color("#FFD479"), icon_color("#D9F2FF")
+local sun = { { 0, icon_color("#FFF6BD") }, { 1, icon_color("#FF9F0A") } }
+local minute_color = icon_color("#EBEBF5E6")
+-- 徽标是自带不透明深色页身的插画，白字和底图配套，不能借用岛面前景。
+local emblem_text = C.fixed("#FFFFFF")
 
 local M = {}
 
-local function with_alpha(hex, ratio)
-  if type(hex) ~= "string" or #hex < 7 then return "#5AC8FA33" end
-  local base_a = (#hex >= 9 and tonumber(hex:sub(8, 9), 16)) or 255
-  return hex:sub(1, 7) .. string.format("%02X", math.floor(base_a * ratio + 0.5))
-end
-
--- 将主题色与深色底混合为不透明深色卡片内芯，用于绘制无锯齿圆角描边
-local function dark_tint(hex, mix)
-  if type(hex) ~= "string" or #hex < 7 then return "#0E2030" end
-  local r = tonumber(hex:sub(2, 3), 16) or 90
-  local g = tonumber(hex:sub(4, 5), 16) or 200
-  local b = tonumber(hex:sub(6, 7), 16) or 250
-  local nr = math.floor(12 * (1 - mix) + r * mix + 0.5)
-  local ng = math.floor(15 * (1 - mix) + g * mix + 0.5)
-  local nb = math.floor(22 * (1 - mix) + b * mix + 0.5)
-  return string.format("#%02X%02X%02X", nr, ng, nb)
-end
-
-local function disc(g, x, y, r, tint)
-  g:rect(x - r, y - r, r * 2, r * 2, { corner = r, color = tint })
-end
-
--- 皮肤调色板：未命中节日皮肤时返回 nil，各绘制函数保持原配色。
-local function skin_palette(skin)
-  if not skin then return nil end
-  local c = skin.colors or {}
-  local dial = c.dial or skin.accent
+-- 表盘可能有独立于节日强调色的指针色。先用原色派生透明度，再给各尺寸共用。
+local function skin_palette(skin, seed)
+  local c = skin and skin.colors or {}
+  local dial = c.dial or seed
+  local ink = icon_color(dial)
+  local rim = skin and icon_color(with_alpha(dial, 0.75))
   return {
-    rim = with_alpha(dial, 0.75),
-    tick = "#FFFFFFD9",
-    tick_minor = with_alpha(dial, 0.5),
-    hand = color.primary,
-    minute = "#EBEBF5E6",
-    second = dial,
-    hub = dial,
+    rim = rim or icon_color("#FFFFFF2B"),
+    small_rim = rim or icon_color(with_alpha(seed, 0.70)),
+    tick = icon_color(skin and "#FFFFFFD9" or "#FFFFFFCC"),
+    tick_minor = icon_color(skin and with_alpha(dial, 0.5) or "#FFFFFF38"),
+    dial = ink,
+    hub = skin and ink or C.icon,
     emblem_head = c.emblem_head or "#E0483E",
     emblem_body = c.emblem_body or "#171A21",
-    note = dial,
   }
 end
 
 -- 极简现代腕表表盘
-function M.analog_dial(hour, min, sec, show_sec, side, accent, key, palette)
+local function analog_dial(snap, show_sec, side, palette)
+  local hour, min, sec = snap.hour, snap.min, snap.sec
   local cx, cy = side / 2, side / 2
   local r = side / 2 - 1.2
   local h_ang = (((hour % 12) + min / 60.0) / 12.0) * math.pi * 2 - math.pi / 2
   local m_ang = ((min + (show_sec and (sec / 60.0) or 0)) / 60.0) * math.pi * 2 - math.pi / 2
   local s_ang = (sec / 60.0) * math.pi * 2 - math.pi / 2
   local large = side >= 40
-  local rim_color = (palette and palette.rim) or (large and "#FFFFFF2B" or with_alpha(accent, 0.70))
-  local tick_color = (palette and palette.tick) or "#FFFFFFCC"
-  local tick_minor = (palette and palette.tick_minor) or "#FFFFFF38"
-  local hand_color = (palette and palette.hand) or color.primary
-  local minute_color = (palette and palette.minute) or "#EBEBF5E6"
-  local second_color = (palette and palette.second) or accent
-  local hub_color = (palette and palette.hub) or (show_sec and accent or color.primary)
 
   return ui.canvas(side, side, function(g)
     if large then
@@ -75,7 +55,7 @@ function M.analog_dial(hour, min, sec, show_sec, side, accent, key, palette)
     end
     g:arc(cx, cy, r, 0, 360, {
       width = large and 1.35 or 1.15,
-      color = rim_color,
+      color = large and palette.rim or palette.small_rim,
     })
 
     local ticks = large and 12 or 4
@@ -90,7 +70,7 @@ function M.analog_dial(hour, min, sec, show_sec, side, accent, key, palette)
         cx + outer * math.cos(a), cy + outer * math.sin(a),
         {
           width = cardinal and (large and 1.5 or 1.1) or 0.95,
-          color = cardinal and tick_color or tick_minor,
+          color = cardinal and palette.tick or palette.tick_minor,
         }
       )
     end
@@ -98,7 +78,7 @@ function M.analog_dial(hour, min, sec, show_sec, side, accent, key, palette)
     local h_len = r * 0.46
     local m_len = r * 0.70
     g:line(cx, cy, cx + h_len * math.cos(h_ang), cy + h_len * math.sin(h_ang),
-      { width = large and 2.2 or 1.55, color = hand_color })
+      { width = large and 2.2 or 1.55, color = C.icon })
     g:line(cx, cy, cx + m_len * math.cos(m_ang), cy + m_len * math.sin(m_ang),
       { width = large and 1.6 or 1.25, color = minute_color })
 
@@ -108,39 +88,38 @@ function M.analog_dial(hour, min, sec, show_sec, side, accent, key, palette)
       g:line(
         cx - tail * math.cos(s_ang), cy - tail * math.sin(s_ang),
         cx + s_len * math.cos(s_ang), cy + s_len * math.sin(s_ang),
-        { width = large and 1.15 or 0.9, color = second_color }
+        { width = large and 1.15 or 0.9, color = palette.dial }
       )
     end
-    disc(g, cx, cy, large and 2.0 or 1.35, hub_color)
-  end, { key = key or "dial", transition = "none" })
+    disc(g, cx, cy, large and 2.0 or 1.35, show_sec and palette.dial or palette.hub)
+  end, { key = "dial", transition = "none" })
 end
 
 -- 精致日历页卡片图标（利用 clip 精确分割顶栏与页身，消除透明叠色接缝）
-function M.calendar_emblem(month, day, side, key, palette)
+local function calendar_emblem(date, side, palette)
+  local month, day = date.month, date.day
   local large = side >= 40
   local corner = large and 13 or 5.5
   local head_h = large and 17 or 6
-  local head_color = (palette and palette.emblem_head) or "#E0483E"
-  local body_color = (palette and palette.emblem_body) or "#171A21"
 
   local bg = ui.canvas(side, side, function(g)
     g:rect(0, 0, side, side, { corner = corner, color = "#FFFFFF22" })
     g:clip(0.8, 0.8, side - 1.6, head_h - 0.8, function(gc)
-      gc:rect(0.8, 0.8, side - 1.6, side - 1.6, { corner = corner - 0.8, color = head_color })
+      gc:rect(0.8, 0.8, side - 1.6, side - 1.6, { corner = corner - 0.8, color = palette.emblem_head })
     end)
     g:clip(0.8, head_h, side - 1.6, side - head_h - 0.8, function(gc)
-      gc:rect(0.8, 0.8, side - 1.6, side - 1.6, { corner = corner - 0.8, color = body_color })
+      gc:rect(0.8, 0.8, side - 1.6, side - 1.6, { corner = corner - 0.8, color = palette.emblem_body })
     end)
   end, { transition = "none" })
 
   if not large then
     return ui.zstack {
-      key = key or "dial",
+      key = "dial",
       frame = { w = side, h = side },
       bg,
       ui.text(tostring(day), {
         style = "caption",
-        color = color.primary,
+        color = emblem_text,
         padding = { top = 4 },
         transition = "numeric",
       }),
@@ -148,7 +127,7 @@ function M.calendar_emblem(month, day, side, key, palette)
   end
 
   return ui.zstack {
-    key = key or "dial",
+    key = "dial",
     frame = { w = side, h = side },
     bg,
     ui.vstack {
@@ -156,18 +135,18 @@ function M.calendar_emblem(month, day, side, key, palette)
       spacing = 0,
       ui.zstack {
         frame = { w = side, h = head_h },
-        ui.text(month .. "月", { style = "caption", color = "#FFFFFF", transition = "numeric" }),
+        ui.text(month .. "月", { style = "caption", color = emblem_text, transition = "numeric" }),
       },
       ui.zstack {
         frame = { w = side, h = side - head_h },
-        ui.text(tostring(day), { style = "kpi", color = "#FFFFFF", transition = "numeric" }),
+        ui.text(tostring(day), { style = "kpi", color = emblem_text, transition = "numeric" }),
       },
     },
   }
 end
 
 -- 日夜时段图标
-function M.period_icon(is_daytime, side, accent, key, palette)
+local function period_icon(is_daytime, side, palette)
   return ui.canvas(32, 32, function(g)
     if is_daytime then
       for i = 1, 8 do
@@ -178,7 +157,7 @@ function M.period_icon(is_daytime, side, accent, key, palette)
           { width = 1.8, color = GOLD }
         )
       end
-      disc(g, 16, 16, 7.2, g:linear_gradient(16, 8, 16, 24, { { 0, "#FFF6BD" }, { 1, "#FF9F0A" } }))
+      disc(g, 16, 16, 7.2, g:linear_gradient(16, 8, 16, 24, sun))
     else
       local pts = {}
       local function arc(cx, cy, r, from, to)
@@ -191,9 +170,9 @@ function M.period_icon(is_daytime, side, accent, key, palette)
       arc(15, 17, 9.8, ang + half, ang + math.pi * 2 - half)
       arc(20.6, 11.4, 9.8, ang + math.pi + half, ang + math.pi - half)
       g:fill(pts, { color = ICE })
-      disc(g, 24, 8, 1.6, (palette and palette.note) or accent)
+      disc(g, 24, 8, 1.6, palette.dial)
     end
-  end, { key = key or "dial", frame = { w = side, h = side } })
+  end, { key = "dial", frame = { w = side, h = side } })
 end
 
 -- 克制的左上角微光氛围背景；启用节日卡片背景时叠加静态装饰。
@@ -201,7 +180,7 @@ local cached_bg_sig, cached_bg_view
 local function build_backdrop(snap, accent, skin)
   local festive = snap.primary_festival and snap.primary_festival.category == "statutory" or false
   local glow_tint = (skin and (skin.colors and skin.colors.glow or skin.accent))
-    or (festive and CORAL or accent)
+    or (festive and "#FF6B6B" or accent)
   local sig = glow_tint .. "|" .. (skin and skin.id or "")
   if cached_bg_sig == sig and cached_bg_view then return cached_bg_view end
 
@@ -233,19 +212,17 @@ local function build_capsule(skin, vertical)
   return view
 end
 
-local function build_leading_glyph(snap, cfg, accent, side, force_sec, skin)
+local function build_leading_glyph(snap, cfg, palette)
   local style = cfg.leading_style or "calendar"
   if style == "none" then return nil end
-  local palette = skin_palette(skin)
   if style == "calendar" then
-    return M.calendar_emblem(snap.month, snap.day, side, "dial", palette)
+    return calendar_emblem(snap, 18, palette)
   elseif style == "icon" then
-    return ui.symbol("Clock", { key = "dial", size = math.min(20, side), color = (palette and palette.note) or accent })
+    return ui.symbol("Clock", { key = "dial", size = 18, color = palette.dial })
   elseif style == "period" then
-    return M.period_icon(snap.is_daytime, side, accent, "dial", palette)
+    return period_icon(snap.is_daytime, 18, palette)
   end
-  local show_sec = force_sec or (cfg.analog_seconds == true)
-  return M.analog_dial(snap.hour, snap.min, snap.sec, show_sec, side, accent, "dial", palette)
+  return analog_dial(snap, cfg.analog_seconds == true, 18, palette)
 end
 
 -- 生成选中日期的直观状态说明（当日显示节气与最近节日倒计时，点选其他日显示该日公农历、节日休假与距今天数）
@@ -279,189 +256,80 @@ local function format_selected_summary(sel, snap, focused)
   return table.concat(parts, " · "), true
 end
 
-local function sub_label_color(cell, accent, dim)
-  if dim then return "#EBEBF526" end
+local function sub_label_color(cell, accent)
+  if not cell.in_month then return color.disabled end
   if cell.sub_kind == "statutory" then return CORAL end
   if cell.sub_kind == "term" or cell.sub_kind == "traditional" then return accent end
-  if cell.is_today then return "#DDF4FF" end
-  if cell.sub_kind == "lunar_month" then return "#EBEBF5B8" end
-  if cell.sub_kind == "public" then return "#EBEBF5A8" end
-  return "#EBEBF575"
+  if cell.is_today then return color.primary end
+  if cell.sub_kind == "lunar_month" or cell.sub_kind == "public" then return color.secondary end
+  return color.tertiary
 end
 
--- 首页方案 A（默认）：三周全景双行大格可点击日历（每格上下显示「公历 + 休/班」与「农历/节气/节日」）
-local function render_three_weeks_calendar(state, cfg, accent, handlers)
-  local snap = state.snap
-  local page_off = state.cal_week_offset or 0
-  local sel_jdn = state.cal_selected_jdn or snap.jdn
-  local grid = cal.three_weeks_grid(snap.jdn, page_off, cfg.week_start == "sunday", sel_jdn)
-  local sel = grid.selected
+-- 画布圆角矩形只有填充。沿四角描边，格内保留透明度，不用深色内芯盖住主题底面。
+local function date_outline(g, x, y, w, h, corner, width, ink)
+  local points, radius = {}, corner - width / 2
+  for i = 0, 3 do
+    local cx = x + ((i == 0 or i == 3) and w - corner or corner)
+    local cy = y + (i < 2 and h - corner or corner)
+    for j = 0, 4 do
+      local a = (i * 4 + j) * math.pi / 8
+      points[#points + 1] = { cx + radius * math.cos(a), cy + radius * math.sin(a) }
+    end
+  end
+  g:path(points, { closed = true, width = width, color = ink })
+end
 
-  local at_home = (page_off == 0 and sel_jdn == snap.jdn)
-  local summary_txt, is_inspecting = format_selected_summary(sel, snap, state.focused)
-
-  local prev_fn = handlers and handlers.on_cal_prev or nil
-  local next_fn = handlers and handlers.on_cal_next or nil
-  local today_fn = (not at_home and handlers and handlers.on_cal_today) or nil
-
-  local cw, ch, gx, gy = 59, 33, 3, 2.5
-  local total_w = 7 * cw + 6 * gx -- 431
-  local total_h = 3 * ch + 2 * gy -- 104
-  local today_fill = dark_tint(accent, 0.24)
-
-  local toolbar = ui.hstack {
-    frame = { w = total_w, h = 20 },
-    spacing = 3,
-    align = "center",
-    ui.button(ui.symbol("ChevronLeft", { size = 11, color = color.secondary }), prev_fn, {
-      key = "cal_prev", disabled = not prev_fn, shrink = false,
-      frame = { w = 22, h = 20 }, accessible_name = "上一页日历",
-    }),
-    ui.button(ui.symbol("ChevronRight", { size = 11, color = color.secondary }), next_fn, {
-      key = "cal_next", disabled = not next_fn, shrink = false,
-      frame = { w = 22, h = 20 }, accessible_name = "下一页日历",
-    }),
-    ui.button(
-      ui.text("今", { style = "caption", color = at_home and color.disabled or accent, transition = "none" }),
-      today_fn,
-      {
-        key = "cal_today", disabled = not today_fn, shrink = false,
-        frame = { w = 24, h = 20 }, accessible_name = "回到今天",
-      }
-    ),
-    ui.text(grid.range_label, {
-      key = "cal_range",
-      style = "metric",
-      color = color.primary,
-      padding = { left = 4 },
-      shrink = false,
-      transition = "none",
-    }),
-    ui.spacer(4),
-    ui.text(summary_txt, {
-      key = "cal_summary",
-      style = "caption",
-      color = is_inspecting and accent or color.secondary,
-      layout_priority = -1,
-      transition = "none",
-    }),
-  }
-
-  local head_cols = { spacing = gx }
-  for i, hname in ipairs(grid.headers) do
-    local wknd = (hname == "六" or hname == "日")
-    head_cols[i] = ui.zstack {
-      frame = { w = cw, h = 14 },
-      ui.text(hname, { style = "caption", color = wknd and "#EBEBF590" or "#EBEBF555" }),
+local function date_content(cell, accent, month, show_month)
+  local tag = cell.work_tag
+  local tag_color = tag == "休" and GREEN or tag == "班" and AMBER
+  if month then
+    return ui.hstack {
+      spacing = 3,
+      ui.text(tostring(cell.day), { style = "caption", transition = "none",
+        color = cell.in_month and color.primary or color.disabled }),
+      ui.text(tag or cell.sub_text, { style = "caption", transition = "none",
+        color = cell.in_month and tag_color or sub_label_color(cell, accent) }),
     }
   end
-
-  -- 用双层圆角矩形绘制平滑无锯齿圆角边框与休假底色，配合透明 ui.button 实现全格可点击且无胶囊圆框杂乱感
-  local tiles_bg = ui.canvas(total_w, total_h, function(g)
-    for r = 1, 3 do
-      for c = 1, 7 do
-        local cell = grid.weeks[r][c]
-        local x = (c - 1) * (cw + gx)
-        local y = (r - 1) * (ch + gy)
-        if cell.is_today then
-          g:rect(x, y, cw, ch, { corner = 8.5, color = accent })
-          g:rect(x + 1.4, y + 1.4, cw - 2.8, ch - 2.8, { corner = 7.1, color = today_fill })
-        elseif cell.is_selected then
-          g:rect(x, y, cw, ch, { corner = 8.5, color = "#FFFFFFA8" })
-          g:rect(x + 1.3, y + 1.3, cw - 2.6, ch - 2.6, { corner = 7.2, color = "#1C2029" })
-        elseif cell.work_tag == "休" then
-          g:rect(x, y, cw, ch, { corner = 8.5, color = "#30D15817" })
-        elseif cell.work_tag == "班" then
-          g:rect(x, y, cw, ch, { corner = 8.5, color = "#FF9F0A17" })
-        else
-          g:rect(x, y, cw, ch, { corner = 8.5, color = "#FFFFFF09" })
-        end
-      end
-    end
-  end, { key = "cal_tiles_bg", transition = "none" })
-
-  local rows = { spacing = gy }
-  local can_click = handlers and handlers.on_cal_select ~= nil
-  for r = 1, 3 do
-    local cols = { spacing = gx }
-    for c = 1, 7 do
-      local cell = grid.weeks[r][c]
-      local show_m = (cell.day == 1 and grid.span_months) or (r == 1 and c == 1 and grid.span_months)
-      local d_str = show_m and (cell.month .. "/" .. cell.day) or tostring(cell.day)
-      local d_col = cell.is_today and "#FFFFFF"
-        or (cell.is_weekend and "#EBEBF5BD" or "#FFFFFF")
-
-      local top_spans = { { text = d_str, color = d_col } }
-      if cell.work_tag then
-        top_spans[#top_spans + 1] = {
-          text = " " .. cell.work_tag,
-          color = cell.work_tag == "休" and GREEN or AMBER,
-        }
-      end
-
-      local inner = ui.vstack {
-        spacing = 0,
-        align = "center",
-        ui.text(top_spans, { style = "metric", transition = "none" }),
-        ui.text(cell.full_sub, {
-          style = "caption",
-          color = sub_label_color(cell, accent, false),
-          transition = "none",
-        }),
-      }
-
-      local slot_key = string.format("c3:%d:%d", r, c)
-      if can_click then
-        cols[c] = ui.button(inner, function()
-          handlers.on_cal_select(cell.year, cell.month, cell.jdn)
-        end, {
-          key = slot_key,
-          accent = "#00000000",
-          frame = { w = cw, h = ch },
-          accessible_name = string.format("%d月%d日 %s", cell.month, cell.day, cell.full_sub),
-        })
-      else
-        cols[c] = ui.zstack { key = slot_key, frame = { w = cw, h = ch }, inner }
-      end
-    end
-    rows[r] = ui.hstack(cols)
-  end
-
+  local day = show_month and (cell.month .. "/" .. cell.day) or tostring(cell.day)
+  local spans = { { text = day, color = not cell.is_today and cell.is_weekend and color.secondary or color.primary } }
+  if tag then spans[2] = { text = " " .. tag, color = tag_color } end
   return ui.vstack {
-    key = "calendar",
-    spacing = 1,
-    toolbar,
-    ui.hstack(head_cols),
-    ui.zstack {
-      frame = { w = total_w, h = total_h },
-      tiles_bg,
-      ui.vstack(rows),
-    },
+    spacing = 0,
+    ui.text(spans, { style = "metric", transition = "none" }),
+    ui.text(cell.full_sub, { style = "caption", color = sub_label_color(cell, accent), transition = "none" }),
   }
 end
 
--- 首页方案 B（可选整月模式）：自动 5/6 行全宽可点击双历
-local function render_full_month_calendar(state, cfg, accent, handlers)
+-- 三周大格与整月紧凑模式共用工具栏、底图与全格命中；跨月时仅整月模式淡出邻月。
+local function page_calendar(state, cfg, seed, accent, handlers)
   local snap = state.snap
+  local month = cfg.calendar_view == "full_month"
   local cal_y = state.cal_year or snap.year
   local cal_m = state.cal_month or snap.month
   local sel_jdn = state.cal_selected_jdn or snap.jdn
-  local grid = cal.month_grid(cal_y, cal_m, snap.jdn, cfg.week_start == "sunday", sel_jdn)
-  local sel = grid.selected
+  local page_off = state.cal_week_offset or 0
+  local sunday = cfg.week_start == "sunday"
+  local grid = month and cal.month_grid(cal_y, cal_m, snap.jdn, sunday, sel_jdn)
+    or cal.three_weeks_grid(snap.jdn, page_off, sunday, sel_jdn)
   local row_count = #grid.weeks
 
-  local at_home = (cal_y == snap.year and cal_m == snap.month and sel_jdn == snap.jdn)
-  local summary_txt, is_inspecting = format_selected_summary(sel, snap, state.focused)
+  local at_home = sel_jdn == snap.jdn and (month and cal_y == snap.year and cal_m == snap.month
+    or not month and page_off == 0)
+  local summary_txt, is_inspecting = format_selected_summary(grid.selected, snap, state.focused)
 
   local prev_fn = handlers and handlers.on_cal_prev or nil
   local next_fn = handlers and handlers.on_cal_next or nil
   local today_fn = (not at_home and handlers and handlers.on_cal_today) or nil
 
   local cw, gx = 59, 3
-  local ch, gy = 16.5, 1.0
+  local ch, gy = month and 16.5 or 33, month and 1 or 2.5
   local total_w = 7 * cw + 6 * gx -- 431
   local total_h = row_count * ch + (row_count - 1) * gy
-  local today_fill = dark_tint(accent, 0.26)
+  local corner = month and 6 or 8.5
+  local today_fill = with_alpha(seed, month and 0.26 or 0.24)
+  local today_edge = C.adaptive(seed, { usage = "stroke" })
+  local selected_edge = C.adaptive(month and "#FFFFFF99" or "#FFFFFFA8", { usage = "stroke" })
 
   local toolbar = ui.hstack {
     frame = { w = total_w, h = 20 },
@@ -469,11 +337,11 @@ local function render_full_month_calendar(state, cfg, accent, handlers)
     align = "center",
     ui.button(ui.symbol("ChevronLeft", { size = 11, color = color.secondary }), prev_fn, {
       key = "cal_prev", disabled = not prev_fn, shrink = false,
-      frame = { w = 22, h = 20 }, accessible_name = "上一个月",
+      frame = { w = 22, h = 20 }, accessible_name = month and "上一个月" or "上一页日历",
     }),
     ui.button(ui.symbol("ChevronRight", { size = 11, color = color.secondary }), next_fn, {
       key = "cal_next", disabled = not next_fn, shrink = false,
-      frame = { w = 22, h = 20 }, accessible_name = "下一个月",
+      frame = { w = 22, h = 20 }, accessible_name = month and "下一个月" or "下一页日历",
     }),
     ui.button(
       ui.text("今", { style = "caption", color = at_home and color.disabled or accent, transition = "none" }),
@@ -483,10 +351,9 @@ local function render_full_month_calendar(state, cfg, accent, handlers)
         frame = { w = 24, h = 20 }, accessible_name = "回到今天",
       }
     ),
-    ui.text(string.format("%04d.%02d", cal_y, cal_m), {
+    ui.text(month and string.format("%04d.%02d", cal_y, cal_m) or grid.range_label, {
       key = "cal_range",
       style = "metric",
-      color = color.primary,
       padding = { left = 4 },
       shrink = false,
       transition = "none",
@@ -506,7 +373,7 @@ local function render_full_month_calendar(state, cfg, accent, handlers)
     local wknd = (hname == "六" or hname == "日")
     head_cols[i] = ui.zstack {
       frame = { w = cw, h = 14 },
-      ui.text(hname, { style = "caption", color = wknd and "#EBEBF590" or "#EBEBF555" }),
+      ui.text(hname, { style = "caption", color = wknd and color.secondary or color.tertiary }),
     }
   end
 
@@ -517,19 +384,21 @@ local function render_full_month_calendar(state, cfg, accent, handlers)
         local x = (c - 1) * (cw + gx)
         local y = (r - 1) * (ch + gy)
         if cell.is_today then
-          g:rect(x, y, cw, ch, { corner = 6, color = accent })
-          g:rect(x + 1.2, y + 1.2, cw - 2.4, ch - 2.4, { corner = 4.8, color = today_fill })
+          g:rect(x, y, cw, ch, { corner = corner, color = today_fill })
+          date_outline(g, x, y, cw, ch, corner, month and 1.2 or 1.4, today_edge)
         elseif cell.is_selected then
-          g:rect(x, y, cw, ch, { corner = 6, color = "#FFFFFF99" })
-          g:rect(x + 1.2, y + 1.2, cw - 2.4, ch - 2.4, { corner = 4.8, color = "#1C2029" })
+          g:rect(x, y, cw, ch, { corner = corner, color = "#FFFFFF1C" })
+          date_outline(g, x, y, cw, ch, corner, month and 1.2 or 1.3, selected_edge)
         elseif cell.in_month and cell.work_tag == "休" then
-          g:rect(x, y, cw, ch, { corner = 6, color = "#30D15817" })
+          g:rect(x, y, cw, ch, { corner = corner, color = "#30D15817" })
         elseif cell.in_month and cell.work_tag == "班" then
-          g:rect(x, y, cw, ch, { corner = 6, color = "#FF9F0A17" })
+          g:rect(x, y, cw, ch, { corner = corner, color = "#FF9F0A17" })
+        elseif not month then
+          g:rect(x, y, cw, ch, { corner = corner, color = "#FFFFFF09" })
         end
       end
     end
-  end, { key = "cal_month_bg", transition = "none" })
+  end, { key = month and "cal_month_bg" or "cal_tiles_bg", transition = "none" })
 
   local rows = { spacing = gy }
   local can_click = handlers and handlers.on_cal_select ~= nil
@@ -537,29 +406,18 @@ local function render_full_month_calendar(state, cfg, accent, handlers)
     local cols = { spacing = gx }
     for c = 1, 7 do
       local cell = grid.weeks[r][c]
-      local dim = not cell.in_month
-      local d_col = dim and "#EBEBF52A" or (cell.is_today and "#FFFFFF" or "#EBEBF5EE")
-      local tag = cell.work_tag or cell.sub_text
-      local t_col = (not dim and cell.work_tag == "休") and GREEN
-        or (not dim and cell.work_tag == "班") and AMBER
-        or sub_label_color(cell, accent, dim)
-
-      local inner = ui.hstack {
-        spacing = 3,
-        align = "center",
-        ui.text(tostring(cell.day), { style = "caption", color = d_col, transition = "none" }),
-        ui.text(tag, { style = "caption", color = t_col, transition = "none" }),
-      }
-
-      local slot_key = string.format("cm:%d:%d", r, c)
+      local show_month = grid.span_months and (cell.day == 1 or (r == 1 and c == 1))
+      local inner = date_content(cell, accent, month, show_month)
+      local slot_key = string.format(month and "cm:%d:%d" or "c3:%d:%d", r, c)
       if can_click then
         cols[c] = ui.button(inner, function()
           handlers.on_cal_select(cell.year, cell.month, cell.jdn)
         end, {
           key = slot_key,
-          accent = "#00000000",
+          style = "plain",
+          coverage = "bounds",
           frame = { w = cw, h = ch },
-          accessible_name = string.format("%d月%d日 %s", cell.month, cell.day, cell.sub_text),
+          accessible_name = string.format("%d月%d日 %s", cell.month, cell.day, month and cell.sub_text or cell.full_sub),
         })
       else
         cols[c] = ui.zstack { key = slot_key, frame = { w = cw, h = ch }, inner }
@@ -579,13 +437,6 @@ local function render_full_month_calendar(state, cfg, accent, handlers)
       ui.vstack(rows),
     },
   }
-end
-
-local function page_calendar(state, cfg, accent, handlers)
-  if cfg.calendar_view == "full_month" then
-    return render_full_month_calendar(state, cfg, accent, handlers)
-  end
-  return render_three_weeks_calendar(state, cfg, accent, handlers)
 end
 
 -- 次页（Page 2）：节假日与自定义纪念日倒计时看板 + 底部翻组选择条
@@ -597,9 +448,9 @@ local function page_countdown(state, cfg, accent, handlers)
       key = "countdown",
       spacing = 6,
       align = "start",
-      ui.text("暂无启用的节假日或倒计时目标", { style = "title", color = color.primary }),
+      ui.text("暂无启用的节假日或倒计时目标", { style = "title" }),
       ui.text("可在偏好设置「节假日与倒计时」中开启节日类别或添加自定义纪念日。", {
-        style = "subtitle", color = color.secondary,
+        style = "subtitle",
       }),
     }
   end
@@ -628,11 +479,11 @@ local function page_countdown(state, cfg, accent, handlers)
         ui.hstack {
           spacing = 8,
           align = "center",
-          ui.text(focused.name, { key = "cd_name", style = "title", color = color.primary }),
+          ui.text(focused.name, { key = "cd_name", style = "title" }),
           ui.text(tag_text, { key = "cd_tag", style = "caption", color = tag_color }),
         },
         ui.text(string.format("%s %s  ·  农历%s", focused.date_text, focused.wday, focused.lunar_text), {
-          key = "cd_date", style = "subtitle", color = color.secondary,
+          key = "cd_date", style = "subtitle",
         }),
       },
       ui.vstack {
@@ -641,13 +492,12 @@ local function page_countdown(state, cfg, accent, handlers)
         ui.text(big_days, {
           key = "cd_val",
           style = "kpi",
-          color = focused.days_left == 0 and GREEN or accent,
+          color = focused.days_left == 0 and C.positive or accent,
           transition = "numeric",
         }),
         ui.text(detail_line, {
           key = "cd_sub",
           style = "caption",
-          color = color.tertiary,
           transition = precision == "dhms" and "none" or "fade",
         }),
       },
@@ -686,11 +536,11 @@ local function page_countdown(state, cfg, accent, handlers)
       spacing = 5,
       padding = { x = 6 },
       align = "center",
-      ui.text(ev.name, { style = "label", color = color.primary, transition = "none" }),
+      ui.text(ev.name, { style = "label", transition = "none" }),
       ui.text(d_txt, {
         key = "cd_days:" .. slot,
         style = "caption",
-        color = ev.days_left <= 3 and AMBER or accent,
+        color = ev.days_left <= 3 and C.warning or accent,
         transition = "none",
         shrink = false,
       }),
@@ -753,21 +603,22 @@ function M.activity_view(state, cfg, handlers, force_expanded_bottom)
   local focused = state.focused
   local skin = skins.resolve(snap, cfg)
   local features = skins.features(cfg)
-  local accent_on = skin ~= nil and features.accent
-  local accent = accent_on and skin.accent or cfg.accent or "#5AC8FA"
-  local accent_skin = accent_on and skin or nil
-  local palette = accent_on and skin_palette(skin) or nil
+  local accent_skin = features.accent and skin or nil
+  local seed = accent_skin and accent_skin.accent or cfg.accent or skins.default_accent()
+  local accent = C.adaptive(seed)
+  local palette = skin_palette(accent_skin, seed)
   local card_skin = (skin and features.card) and skin or nil
   local capsule_skin = (skin and features.capsule) and skin or nil
 
   local raw_time = fmt.format_primary_time(snap, focused, cfg)
   local blink_dim = cfg.blink_colon and (snap.sec % 2 == 1)
-  local time_content = fmt.time_spans(raw_time, blink_dim, "#FFFFFF38")
+  local time_content = fmt.time_spans(raw_time, blink_dim, color.disabled)
   local use_none = fmt.needs_second_tick(cfg, false) or cfg.blink_colon
   local time_trans = (type(time_content) == "table" or use_none) and "none" or "numeric"
 
   local extra_text, extra_page = fmt.format_compact_extra(snap, focused, cfg)
-  local lead_glyph = build_leading_glyph(snap, cfg, accent, 18, false, accent_skin)
+  local lead_glyph = build_leading_glyph(snap, cfg, palette)
+  local time = ui.text(time_content, { key = "time", style = "metric", transition = time_trans })
   local layout_mode = cfg.compact_layout or "split"
 
   local compact = {}
@@ -776,7 +627,7 @@ function M.activity_view(state, cfg, handlers, force_expanded_bottom)
       spacing = 0,
       align = "start",
       ui.text(extra_text, { key = "extra", style = "caption", color = accent }),
-      ui.text(time_content, { key = "time", style = "metric", color = color.primary, transition = time_trans }),
+      time,
     }
     if lead_glyph then
       compact.leading = ui.hstack { frame = { w = "fit" }, spacing = 6, align = "center", lead_glyph, col }
@@ -786,9 +637,7 @@ function M.activity_view(state, cfg, handlers, force_expanded_bottom)
   elseif layout_mode == "tight" or not extra_text then
     local row = { frame = { w = "fit" }, spacing = 6, align = "center" }
     if lead_glyph then row[#row + 1] = lead_glyph end
-    row[#row + 1] = ui.text(time_content, {
-      key = "time", style = "metric", color = color.primary, transition = time_trans,
-    })
+    row[#row + 1] = time
     if extra_text then
       row[#row + 1] = ui.text(extra_text, {
         key = "extra", style = "caption", color = color.secondary,
@@ -801,12 +650,10 @@ function M.activity_view(state, cfg, handlers, force_expanded_bottom)
         spacing = 6,
         align = "center",
         lead_glyph,
-        ui.text(time_content, { key = "time", style = "metric", color = color.primary, transition = time_trans }),
+        time,
       }
     else
-      compact.leading = ui.text(time_content, {
-        key = "time", style = "metric", color = color.primary, transition = time_trans,
-      })
+      compact.leading = time
     end
     compact.trailing = ui.text(extra_text, {
       key = "extra",
@@ -816,8 +663,7 @@ function M.activity_view(state, cfg, handlers, force_expanded_bottom)
   end
 
   local v_col = { spacing = 2, align = "center" }
-  local v_glyph = build_leading_glyph(snap, cfg, accent, 18, false, accent_skin)
-  if v_glyph then v_col[#v_col + 1] = v_glyph end
+  if lead_glyph then v_col[#v_col + 1] = lead_glyph end
   v_col[#v_col + 1] = ui.text(string.format("%02d", snap.hour), {
     style = "caption", color = color.primary, transition = "numeric",
   })
@@ -836,9 +682,9 @@ function M.activity_view(state, cfg, handlers, force_expanded_bottom)
   compact.vertical = ui.vstack(v_col)
 
   local minimal = (cfg.leading_style == "icon")
-    and ui.symbol("Clock", { key = "dial", size = 18, color = (palette and palette.note) or accent })
-    or (cfg.leading_style == "calendar" and M.calendar_emblem(snap.month, snap.day, 20, "dial", palette))
-    or M.analog_dial(snap.hour, snap.min, snap.sec, false, 22, accent, "dial", palette)
+    and lead_glyph
+    or (cfg.leading_style == "calendar" and calendar_emblem(snap, 20, palette))
+    or analog_dial(snap, false, 22, palette)
 
   -- 展开首行：左侧动态日历页（或腕表表盘），中栏大号时间 + 星期农历干支
   local exp_time = cfg.expanded_seconds ~= false
@@ -862,8 +708,8 @@ function M.activity_view(state, cfg, handlers, force_expanded_bottom)
   local sel_cell = state.cal_selected_jdn and state.cal_selected_jdn ~= snap.jdn
     and cal.inspect_day(state.cal_selected_jdn, snap.jdn) or nil
   local exp_leading = (cfg.leading_style or "calendar") == "calendar"
-    and M.calendar_emblem(sel_cell and sel_cell.month or snap.month, sel_cell and sel_cell.day or snap.day, 52, "dial", palette)
-    or M.analog_dial(snap.hour, snap.min, snap.sec, true, 54, accent, "dial", palette)
+    and calendar_emblem(sel_cell or snap, 52, palette)
+    or analog_dial(snap, true, 54, palette)
 
   local open_map = extra_page and { extra = extra_page } or nil
   local show_bottom = force_expanded_bottom or state.expanded
@@ -872,7 +718,7 @@ function M.activity_view(state, cfg, handlers, force_expanded_bottom)
     initial_page = math.max(1, math.min(2, state.page or 1)),
     open_from = open_map,
     on_change = handlers and handlers.on_page_change or nil,
-    page_calendar(state, cfg, accent, handlers),
+    page_calendar(state, cfg, seed, accent, handlers),
     page_countdown(state, cfg, accent, handlers),
   } or nil
 
@@ -885,7 +731,7 @@ function M.activity_view(state, cfg, handlers, force_expanded_bottom)
     minimal = minimal,
     expanded = {
       size = "xl",
-      background = cfg.show_backdrop ~= false and build_backdrop(snap, accent, card_skin) or nil,
+      background = cfg.show_backdrop ~= false and build_backdrop(snap, seed, card_skin) or nil,
       leading = exp_leading,
       center = ui.vstack {
         spacing = 3,
@@ -893,7 +739,7 @@ function M.activity_view(state, cfg, handlers, force_expanded_bottom)
         ui.hstack {
           spacing = 10,
           align = "end",
-          ui.text(exp_time, { key = "time", style = "kpi", color = color.primary, transition = "none" }),
+          ui.text(exp_time, { key = "time", style = "kpi", transition = "none" }),
           ui.text(head_tag, {
             key = "head_status",
             style = "subtitle",
@@ -904,7 +750,6 @@ function M.activity_view(state, cfg, handlers, force_expanded_bottom)
         ui.text(full_sub, {
           key = "extra",
           style = "subtitle",
-          color = color.secondary,
         }),
       },
       trailing = ui.hstack {

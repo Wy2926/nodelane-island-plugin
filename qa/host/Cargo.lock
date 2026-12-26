@@ -381,11 +381,11 @@ dependencies = [
 
 [[package]]
 name = "island-core"
-version = "0.4.14"
+version = "0.4.16"
 
 [[package]]
 name = "island-http"
-version = "0.4.14"
+version = "0.4.16"
 dependencies = [
  "curl",
  "ring",
@@ -398,8 +398,10 @@ dependencies = [
 name = "island-plugins-qa"
 version = "0.1.0"
 dependencies = [
+ "image",
  "island-core",
  "island-script",
+ "island-win",
  "mlua",
  "serde_json",
  "toml",
@@ -408,7 +410,7 @@ dependencies = [
 
 [[package]]
 name = "island-script"
-version = "0.4.14"
+version = "0.4.16"
 dependencies = [
  "base64",
  "image",
@@ -430,6 +432,20 @@ dependencies = [
  "url",
  "windows",
  "zip",
+]
+
+[[package]]
+name = "island-win"
+version = "0.4.16"
+dependencies = [
+ "island-core",
+ "regex",
+ "thiserror",
+ "tracing",
+ "unicode-segmentation",
+ "windows",
+ "windows-core",
+ "windows-numerics",
 ]
 
 [[package]]
@@ -1042,6 +1058,12 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "unicode-segmentation"
+version = "1.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8d309bcbf7a8c8c9b320728bfe9b8c49c0f177e26fd5bff47528db4cb7df8ddc"
 
 [[package]]
 name = "untrusted"

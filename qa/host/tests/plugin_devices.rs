@@ -25,7 +25,8 @@ use island_core::{
     prefs::SettingValue,
     scene::Anchor,
     stage::Input,
-    view::{Align, Color, Rect, Size, SymbolId, TextStyle, ViewKind},
+    theme::palette::{Role, SurfaceId, Usage},
+    view::{Align, CanvasBrush, CanvasOp, Color, Rect, Size, SymbolId, TextStyle, ViewKind},
 };
 use island_script::{PluginEvent, PluginHost, SettingsUpdate, UnloadResult, discover};
 use std::{
@@ -435,6 +436,13 @@ fn check_motion(host: &PluginHost, s: &ActivitySnapshot) {
     }
 }
 
+fn adaptive(seed: Color) -> Color {
+    Color {
+        role: Role::Adaptive,
+        ..seed
+    }
+}
+
 fn check_text(layout: &Layout, slot: Slot, expected: &str, style: TextStyle, color: Color) -> Rect {
     let (text, rect) = placed(layout, slot)
         .find_map(|p| match &p.paint {
@@ -442,7 +450,11 @@ fn check_text(layout: &Layout, slot: Slot, expected: &str, style: TextStyle, col
             _ => None,
         })
         .unwrap_or_else(|| panic!("missing {expected:?} in {slot:?}: {layout:?}"));
-    assert_eq!((text.style, text.color), (style, Some(color)), "{expected}");
+    assert_eq!(
+        (text.style, text.style.color(text.color)),
+        (style, color),
+        "{expected}"
+    );
     rect
 }
 
@@ -506,7 +518,7 @@ fn check_battery(compact: &Layout, expanded: &Layout, percent: u8, color: Color)
         Slot::Trailing,
         &label,
         TextStyle::Metric,
-        Color::TEXT_PRIMARY,
+        Color::semantic(Role::Primary),
     );
     let rings: Vec<_> = placed(expanded, Slot::Trailing)
         .filter_map(|p| match p.paint {
@@ -569,11 +581,11 @@ fn both_presentations_place_the_device_kind_name_status_and_settled_battery() {
             let name = format!("{id} wireless peripheral with a long display name");
             let (color, background) = if online {
                 (
-                    Color::ACCENT_DEFAULT,
-                    Color::ACCENT_DEFAULT.with_alpha(0.20),
+                    adaptive(Color::ACCENT_DEFAULT),
+                    adaptive(Color::ACCENT_DEFAULT).with_alpha(0.20),
                 )
             } else {
-                (Color::TEXT_SECONDARY, Color::SURFACE_SUBTLE)
+                (Color::semantic(Role::Secondary), Color::SURFACE_SUBTLE)
             };
             check_icon(&compact, &expanded, icon, color, background);
             check_text(
@@ -604,8 +616,8 @@ fn both_presentations_place_the_device_kind_name_status_and_settled_battery() {
             );
             assert_eq!(title.x, subtitle.x, "unaligned Center text for {id}");
             let battery = match (online, id) {
-                (true, "headphones") => Some((21, Color::SEMANTIC_WARNING)),
-                (true, "speaker") => Some((20, Color::SEMANTIC_WARNING)),
+                (true, "headphones") => Some((21, adaptive(Color::SEMANTIC_WARNING))),
+                (true, "speaker") => Some((20, adaptive(Color::SEMANTIC_WARNING))),
                 _ => None,
             };
             if let Some((percent, color)) = battery {
@@ -620,15 +632,15 @@ fn both_presentations_place_the_device_kind_name_status_and_settled_battery() {
                     if online { "已连接" } else { "已断开" },
                     TextStyle::Label,
                     if online {
-                        Color::SEMANTIC_POSITIVE
+                        Color::semantic(Role::Positive)
                     } else {
-                        Color::TEXT_TERTIARY
+                        Color::semantic(Role::Tertiary)
                     },
                 );
                 if online {
                     assert_eq!(
                         symbol(&expanded, Slot::Trailing, "Check"),
-                        Some(Color::SEMANTIC_POSITIVE)
+                        Some(Color::semantic(Role::Positive))
                     );
                 }
             }
@@ -728,7 +740,7 @@ fn settings_suppress_disconnect_dismiss_the_old_alert_and_recolor_the_next_conne
     assert_eq!(commands.len(), 1);
     assert_eq!(
         alert(&commands, "headphones", Connected).accent,
-        Some(Color::ACCENT_DEFAULT)
+        Some(adaptive(Color::ACCENT_DEFAULT))
     );
 
     update_settings(&mut devices.host, "#FFD60A", false);
@@ -747,7 +759,7 @@ fn settings_suppress_disconnect_dismiss_the_old_alert_and_recolor_the_next_conne
     let commands = alerts_only(devices.settled());
     assert_eq!(commands.len(), 1);
     let a = alert(&commands, "headphones", Connected);
-    let accent = Color::rgb(0xFFD60A);
+    let accent = adaptive(Color::rgb(0xFFD60A));
     assert_eq!(a.accent, Some(accent));
     let (compact, expanded) = layouts(a);
     check_icon(
@@ -757,7 +769,12 @@ fn settings_suppress_disconnect_dismiss_the_old_alert_and_recolor_the_next_conne
         accent,
         accent.with_alpha(0.20),
     );
-    check_battery(&compact, &expanded, 15, Color::SEMANTIC_DESTRUCTIVE);
+    check_battery(
+        &compact,
+        &expanded,
+        15,
+        adaptive(Color::SEMANTIC_DESTRUCTIVE),
+    );
 }
 
 #[test]
@@ -973,7 +990,8 @@ fn invalid_config_is_diagnosed_and_dark_accents_reach_both_presentations_unchang
         assert_eq!(commands.len(), 1, "{commands:?}");
         let a = alert(&commands, &id, Connected);
         let accent = a.accent.expect("connected Alert accent");
-        assert_eq!(accent, rgb);
+        assert_eq!(accent, adaptive(rgb));
+        assert_eq!(accent.themed(None), rgb);
         let (compact, expanded) = layouts(a);
         check_icon(
             &compact,
@@ -1053,7 +1071,7 @@ fn battery_receipts_refresh_open_settings_and_alert_only_on_downward_crossings()
     assert_eq!(items[0].enabled, Some(true));
     let warning = charge(25);
     assert!(matches!(&warning[..], [HostCommand::Alert(a)]
-        if a.channel.as_ref() == "battery_low" && a.duration.is_none() && a.accent == Some(Color::SEMANTIC_WARNING)));
+        if a.channel.as_ref() == "battery_low" && a.duration.is_none() && a.accent == Some(adaptive(Color::SEMANTIC_WARNING))));
     assert_eq!(charge(27), []);
     assert_eq!(charge(24), []);
     let critical = charge(15);
@@ -1061,7 +1079,7 @@ fn battery_receipts_refresh_open_settings_and_alert_only_on_downward_crossings()
     assert!(matches!(
         (&warning[..], &critical[..]),
         ([HostCommand::Alert(low)], [HostCommand::Dismiss(id), HostCommand::Alert(a)])
-            if *id == low.id && a.id == low.id && a.accent == Some(Color::SEMANTIC_DESTRUCTIVE)
+            if *id == low.id && a.id == low.id && a.accent == Some(adaptive(Color::SEMANTIC_DESTRUCTIVE))
     ));
     assert!(matches!(&charge(31)[..], [HostCommand::Dismiss(_)]));
     assert_eq!(devices.trace().matches("cached").count(), 6);
@@ -1243,14 +1261,14 @@ fn charging_approximate_parts_and_gamepad_render_and_suppress_low_battery_alerts
     let compact = layout::compact(&snapshot.views, 320., CompactKind::Single, None, &Monospace);
     assert_eq!(
         symbol(&compact, Slot::CompactLeading, "\u{E7FC}"),
-        Some(Color::ACCENT_DEFAULT)
+        Some(adaptive(Color::ACCENT_DEFAULT))
     );
     check_text(
         &compact,
         Slot::CompactLeading,
         "10%",
         TextStyle::Label,
-        Color::SEMANTIC_DESTRUCTIVE,
+        adaptive(Color::SEMANTIC_DESTRUCTIVE),
     );
     let expanded = layout::expanded(
         &snapshot.views,
@@ -1269,7 +1287,20 @@ fn charging_approximate_parts_and_gamepad_render_and_suppress_low_battery_alerts
     let joined = texts.join("|");
     assert!(joined.contains("无线手柄 · 充电中"), "{joined}");
     assert!(joined.contains("≈10%"), "{joined}");
-    assert!(placed(&compact, Slot::CompactLeading).any(|p| matches!(p.paint, Paint::Canvas(_))));
+    let bolt = Color {
+        usage: Usage::Icon,
+        surface: SurfaceId::Neutral,
+        ..adaptive(Color::SEMANTIC_POSITIVE)
+    };
+    assert!(placed(&compact, Slot::CompactLeading).any(
+        |p| matches!(p.paint, Paint::Surface(c) if c == Color::surface(SurfaceId::Neutral))
+            && (p.rect.width, p.rect.height) == (10., 12.)
+    ));
+    assert!(
+        placed(&compact, Slot::CompactLeading).any(|p| matches!(&p.paint,
+        Paint::Canvas(c) if c.ops.iter().any(|op| matches!(op,
+            CanvasOp::Path { color: CanvasBrush::Solid(ink), .. } if *ink == bolt))))
+    );
     let has_flow = |layout: &Layout| {
         placed(layout, Slot::Bottom)
             .any(|p| matches!(&p.paint, Paint::Canvas(canvas) if canvas.scroll.is_some()))

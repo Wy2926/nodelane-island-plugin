@@ -14,6 +14,8 @@ local function disc(g, x, y, r, tint)
   g:rect(x - r, y - r, r * 2, r * 2, { corner = r, color = tint })
 end
 
+M.with_alpha, M.disc = with_alpha, disc
+
 local function star_points(cx, cy, outer, inner, rotation)
   local pts = {}
   local start = (rotation or 0) - math.pi / 2
@@ -492,10 +494,10 @@ end
 
 function M.accent(snap, cfg)
   local skin = M.resolve(snap, cfg)
-  if skin and (type(cfg) ~= "table" or cfg.skin_accent ~= false) then return skin.accent, skin end
+  if skin and (type(cfg) ~= "table" or cfg.skin_accent ~= false) then return skin.accent end
   local fallback = type(cfg) == "table" and cfg.accent or nil
   if type(fallback) ~= "string" or #fallback < 7 then fallback = DEFAULT_ACCENT end
-  return fallback, nil
+  return fallback
 end
 
 function M.paint(g, w, h, skin)

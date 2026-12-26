@@ -1,8 +1,8 @@
 # 截图识别
 
-适用于 Windows x64、NodeLane Island 0.4.10 及以上版本。使用本机 PP-OCRv6 识别图片、扫描件和无法选中的文字。
+适用于 Windows x64、NodeLane Island 0.4.15 及以上版本。使用本机 PP-OCRv6 识别图片、扫描件和无法选中的文字。
 
-在插件商店安装「截图识别」，或双击 `ocr-0.1.5.island` 确认安装。
+在插件商店安装「截图识别」，或双击 `ocr-0.1.6.island` 确认安装。
 
 1. 在插件设置中选择模型，点「下载模型」。也可以展开岛上的截图识别图标，点下载按钮。已有完整模型时可直接使用。
 2. 在「快捷键」中给「截图识别 → 框选识别并复制」分配组合键。该命令直接进入框选；宿主自带的「展开或收起」只控制主岛。也可单击主岛图标开始框选。
@@ -34,7 +34,7 @@ $dir = & .\plugins\ocr\stage.ps1
 .\scripts\pack.ps1 -Only ocr -Cli ..\island\target\debug\island-cli.exe
 ```
 
-装配脚本首次下载并校验 Microsoft ONNX Runtime 1.32.0 x64，缓存于 `plugins/ocr/target/`。调试时用 `--dev-plugins (Split-Path $dir)`；本地签名包输出到 `target/packages/ocr-0.1.5.island`。运行时无需 Python。
+装配脚本首次下载并校验 Microsoft ONNX Runtime 1.32.0 x64，缓存于 `plugins/ocr/target/`。调试时用 `--dev-plugins (Split-Path $dir)`；本地签名包输出到 `target/packages/ocr-0.1.6.island`。运行时无需 Python。
 
 ```powershell
 # 在 x64 开发者 PowerShell 中验证冻结、跨屏裁剪和局部重绘，使用隔离桌面和合成图。

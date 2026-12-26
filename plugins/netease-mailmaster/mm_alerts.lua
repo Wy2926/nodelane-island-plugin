@@ -1,5 +1,6 @@
 -- 新信元数据与正文可以分批写入。等摘要时仍按正常节奏更新未读数。
 local M = {}
+local accent = require("mm_views").color
 local delays = { 220, 400, 700, 1100, 1600, 2400 }
 function M.new(render, open, refresh)
   local current
@@ -14,7 +15,7 @@ function M.new(render, open, refresh)
     local view = render(t.count, settings.preview and t.row or nil)
     if t.handle then t.handle:update { view = view }; return end
     t.handle = island.alert {
-      id = "arrival", channel = "arrival", accent = "#FF7682",
+      id = "arrival", channel = "arrival", accent = accent,
       duration = settings.duration, view = view, on_click = open,
       on_end = function()
         if t.retry then t.retry:cancel() end

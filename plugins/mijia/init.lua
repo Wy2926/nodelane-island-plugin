@@ -3,10 +3,10 @@
 @id          mijia
 @name        米家
 @description 在岛上控制灯光、空调、水暖毯等常用设备，查看路由器、家电和传感器状态
-@version     0.3.0
+@version     0.3.1
 @author      NodeLane
 @api         1
-@min_host    0.4.13
+@min_host    0.4.15
 @tags        实用工具 米家 智能家居
 ==/IslandPlugin==
 

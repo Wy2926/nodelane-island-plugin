@@ -3,10 +3,10 @@
 @id          timer
 @name        计时器
 @description 常驻倒计时、预设切换、快捷加时与到期提醒
-@version     0.1.5
+@version     0.1.6
 @author      NodeLane
 @api         1
-@min_host    0.4.2
+@min_host    0.4.15
 @icon        timer.store/icon.png
 ==/IslandPlugin==
 
@@ -62,7 +62,7 @@ ffi.cdef [[ uint64_t __stdcall GetTickCount64(void); ]]
 
 local p = require "island.presentation"
 local ui, cfg = island.ui, island.settings
-local color = p.color
+local color, accent = ui.color.text, ui.color.adaptive(cfg.accent)
 local act, tick, done_alert
 local max_seconds = 2^53 - 1
 
@@ -175,14 +175,14 @@ end
 
 local function done_view(minutes, kind)
   local spec = {
-    icon = "Bell", color = cfg.accent,
+    icon = "Bell", color = accent,
     title = "计时结束", subtitle = minutes .. " 分钟预设", status = ui.text("计时结束"),
   }
   if kind == "activity" then
     spec.size = "m"
     spec.bottom = p.actions {
       { key = "again", label = "再来一次", on_click = start_countdown },
-      { key = "dismiss", label = "知道了", on_click = on_reset, accent = cfg.accent },
+      { key = "dismiss", label = "知道了", on_click = on_reset, accent = accent },
     }
     local view = p.activity(spec)
     view.active = true
@@ -201,7 +201,7 @@ finish_round = function(minutes)
   -- 横幅超时或被抑制不算确认；按需模式也要保留岛上的处理入口。
   act:set { phase = "done", left = 0 }
   done_alert = island.alert {
-    id = "done", channel = "done", duration = 30, accent = cfg.accent,
+    id = "done", channel = "done", duration = 30, accent = accent,
     on_end = function() done_alert = nil end,
     view = function() return done_view(minutes, "alert") end,
   }
@@ -218,7 +218,7 @@ local function timer_view(s)
   local add = step % 60 == 0 and "+" .. (step / 60) .. " 分钟" or "+" .. step .. " 秒"
   local progress = s.total > 0 and 1 - s.left / s.total or 0
   local reset_disabled = at_preset(s)
-  local dial = p.dial(icon, cfg.accent, progress, p.size.minimal, 14)
+  local dial = p.dial(icon, accent, progress, p.size.minimal, 14)
   local ink = running and color.primary or color.secondary
   local column = { spacing = 2, dial }
   for part in (vertical or ""):gmatch("[^:]+") do
@@ -227,14 +227,14 @@ local function timer_view(s)
   return {
     active = running,
     compact = {
-      leading = ui.symbol(icon, { key = "icon", color = cfg.accent }),
+      leading = ui.symbol(icon, { key = "icon", color = accent }),
       trailing = ui.text(time, { key = "left", style = "metric", color = ink, transition = "numeric" }),
       vertical = vertical and ui.vstack(column),
     },
     minimal = dial,
     expanded = {
       size = "m",
-      leading = p.dial(icon, cfg.accent, progress, 48, 20),
+      leading = p.dial(icon, accent, progress, 48, 20),
       center = ui.vstack { spacing = p.gap.title, align = "start",
         ui.text(time, { key = "left", style = "kpi", transition = "numeric" }),
         ui.text(caption, { key = "sub", style = "caption" }),
@@ -245,7 +245,7 @@ local function timer_view(s)
       }, on_cycle_preset, { key = "preset", frame = { w = 72, h = p.size.control } }),
       bottom = p.actions {
         { key = running and "pause" or (paused and "resume" or "start"), label = toggle,
-          on_click = running and pause or start_countdown, accent = cfg.accent },
+          on_click = running and pause or start_countdown, accent = accent },
         { key = "reset", label = "重置", disabled = reset_disabled, on_click = not reset_disabled and on_reset or nil },
         { key = "add", label = add, on_click = on_add_step },
       },
@@ -257,15 +257,15 @@ island.preview(function(request)
   if request.kind == "activity" and request.channel == "timer" then
     local s = preset_state(cfg.minutes)
     s.phase, s.left = "running", math.floor(s.total / 2)
-    return { view = timer_view(s), accent = cfg.accent }
+    return { view = timer_view(s), accent = accent }
   elseif request.kind == "alert" and request.channel == "done" then
-    return { view = done_view(cfg.minutes, "alert"), accent = cfg.accent }
+    return { view = done_view(cfg.minutes, "alert"), accent = accent }
   end
 end)
 
 local function publish(s)
   act = island.activity {
-    id = "timer", channel = "timer", priority = 80, accent = cfg.accent,
+    id = "timer", channel = "timer", priority = 80, accent = accent,
     state = s, view = timer_view,
   }
 end
@@ -278,8 +278,9 @@ island.on("settings", function(next_cfg)
   end
   local accent_changed = cfg.accent ~= next_cfg.accent
   cfg = next_cfg
+  if accent_changed then accent = ui.color.adaptive(cfg.accent) end
   publish(s)
-  if accent_changed and done_alert then done_alert:update { accent = cfg.accent } end
+  if accent_changed and done_alert then done_alert:update { accent = accent } end
 end)
 
 publish(preset_state(cfg.minutes))

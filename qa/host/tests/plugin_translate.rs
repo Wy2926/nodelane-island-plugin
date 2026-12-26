@@ -135,6 +135,14 @@ fn google_reads_and_copies_only_on_explicit_actions() {
         panic!("缺少文字入口")
     };
     assert_eq!(mark.content.as_ref(), "译");
+    let ViewKind::Text(heading) = &s.views.expanded.leading.as_ref().unwrap().kind else {
+        panic!("缺少展开标题")
+    };
+    assert_eq!(heading.color, s.accent);
+    assert_eq!(
+        s.accent.unwrap().role,
+        island_core::theme::palette::Role::Accent
+    );
     assert!(s.views.compact_trailing.is_none());
     assert!(!f.dir.join("plugins/events").exists());
     assert!(host.route(StageEvent::TransientExpanded(s.id.clone())));

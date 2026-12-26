@@ -1,6 +1,10 @@
 local ui, leagues = island.ui, require "league"
-local blue, green, amber, gray = "#92CBFF", "#62F2BD", "#FFCA6A", "#A9B9C1"
-local mint, lilac = "#65EAC4", "#C4A6FF"
+local C = ui.color
+local blue, green, amber, gray = C.adaptive("#92CBFF"), C.adaptive("#62F2BD"), C.warning, C.text.secondary
+local home_seed, away_seed = "#65EAC4", "#C4A6FF"
+local mint, lilac = C.adaptive(home_seed), C.adaptive(away_seed)
+local home_bar = C.adaptive(home_seed, { usage = "series" })
+local away_bar = C.adaptive(away_seed, { usage = "series" })
 local week = { "周日", "周一", "周二", "周三", "周四", "周五", "周六" }
 local status = { over = "完场", half = "中场", postponed = "延期", cancelled = "取消",
     tbd = "待定", delayed = "推迟", suspended = "中断" }
@@ -61,14 +65,24 @@ local function reading(m, now)
     return m.hidden and "已隐藏" or m.score or "—", progress, color
 end
 
+-- 这四枚队徽只有白色和透明度，垫固定深色底，浅色背景上也能看清原图。
+local white_crests = { ["111"] = true, ["364"] = true, ["367"] = true, ["393"] = true }
+local crest_bg = C.fixed("#25364A")
 -- 同队跨场复用解码结果，未随包收录的升班马暂用足球图标。
 local crests = {}
 local function crest(id, size)
-    if not crests[id] then
+    local badge = crests[id]
+    if not badge then
         local ok, image = pcall(ui.image_source, "football.store/crests/" .. id .. ".png")
-        crests[id] = ok and image or ui.image_source("football.store/icon.png")
+        badge = { source = ok and image or ui.image_source("football.store/icon.png"), white = ok and white_crests[id] }
+        crests[id] = badge
     end
-    return ui.image(crests[id], { size = size or 23, fit = "contain", corner = 0 })
+    size = size or 23
+    local image = ui.image(badge.source, { size = badge.white and size - 4 or size, fit = "contain", corner = 0 })
+    if not badge.white then return image end
+    return ui.zstack { ui.canvas(size, size, function(g)
+        g:rect(0, 0, size, size, { color = crest_bg, corner = size / 5 })
+    end), image }
 end
 
 local function compact(m, home, away, value, progress, color)
@@ -117,12 +131,12 @@ local function row(s, m, actions)
     local action
     if m.bookable then
         local label = m.booked and "取消预约" or "提醒"
-        action = button(m.booked and text("已约", mint, "caption") or icon("Bell", gray),
+        action = button(m.booked and text("已约", nil, "caption") or icon("Bell"),
             label .. name, label .. m.id, 46, function() actions.book(m, not m.booked) end, m.booked and mint or nil)
     elseif m.hidden and m.phase ~= "cancelled" then
         action = button(text("揭晓", nil, "caption"), "揭晓" .. name, "reveal:" .. m.id, 46, function() actions.hide(m, false) end)
     elseif m.phase ~= "cancelled" then
-        action = button(icon("Lock", gray), "隐藏" .. name .. "比分", "mask:" .. m.id, 46,
+        action = button(icon("Lock"), "隐藏" .. name .. "比分", "mask:" .. m.id, 46,
             function() actions.hide(m, true) end)
     else action = ui.zstack { frame = { w = 46 }, text("—", gray) } end
     local state = m.phase == "pre" and not m.waiting and "未赛" or m.stale and "过期" or progress
@@ -130,7 +144,7 @@ local function row(s, m, actions)
     local label = league.name .. " " .. dateLabel(m) .. " " .. name .. " " .. value .. " " .. progress
     local match = ui.button(content, function() actions.pick(m) end, {
         key = "match:" .. m.id, accessible_name = label, frame = { w = "fill", h = 36, min_h = 30 },
-        accent = selected and mint or "#C0D4E466", selected = selected })
+        style = "plain", selected = selected })
     local left = text(state, m.live and color or gray, "caption")
     if s.filter == "mine" then left = ui.vstack { text(league.name, gray, "caption"), left } end
     return ui.hstack { spacing = 6, ui.zstack { frame = { w = 46 }, left }, match, action }
@@ -163,13 +177,13 @@ local function duel(label, a, b)
     -- 按双方合计量分配长度，零比零只画底轨。
     local x, y = tonumber(a:match("[%d.]+")), tonumber(b:match("[%d.]+"))
     local bar = ui.canvas(270, 4, function(g)
-        g:rect(0, 0, 270, 4, { color = "#FFFFFF20", corner = 2 })
+        g:rect(0, 0, 270, 4, { color = C.divider, corner = 2 })
         if x + y == 0 then return end
         local width = x * y == 0 and 270 or 266
-        if x > 0 then g:rect(0, 0, width * x / (x + y), 4, { color = mint, corner = 2 }) end
+        if x > 0 then g:rect(0, 0, width * x / (x + y), 4, { color = home_bar, corner = 2 }) end
         if y > 0 then
             local away = width * y / (x + y)
-            g:rect(270 - away, 0, away, 4, { color = lilac, corner = 2 })
+            g:rect(270 - away, 0, away, 4, { color = away_bar, corner = 2 })
         end
     end, { frame = { w = "fill", h = 4 } })
     return ui.vstack { spacing = 5, frame = { w = "fill" },
@@ -177,7 +191,7 @@ local function duel(label, a, b)
             ui.spacer(), text(b, lilac, "caption") }, bar }
 end
 
-local results = { W = { "胜", mint }, D = { "平", gray }, L = { "负", "#FF9099" } }
+local results = { W = { "胜", mint }, D = { "平", gray }, L = { "负", C.adaptive("#FF9099") } }
 local function form(value)
     local items = { spacing = 4 }
     for code in value:gmatch(".") do
@@ -226,7 +240,7 @@ local function fixtures(s, actions, first, last, page)
         if label ~= prev then
             rows[#rows + 1] = ui.hstack { spacing = 8, frame = { h = 18 },
                 text(label, gray, "caption"), ui.canvas(1, 1, function(g)
-                    g:rect(0, 0, 1, 1, { color = "#FFFFFF20" })
+                    g:rect(0, 0, 1, 1, { color = C.divider })
                 end, { frame = { w = "fill", h = 1 } }) }
             prev = label
         end
@@ -241,7 +255,7 @@ local function schedule(s, actions)
     local height = s.minListHeight
     local tabs = { spacing = 5 }
     local function tab(key, label)
-        tabs[#tabs + 1] = button(text(label, filter == key and mint or nil), label, "filter:" .. key,
+        tabs[#tabs + 1] = button(text(label), label, "filter:" .. key,
             "fill", function() actions.filter(key, height) end, filter == key and mint or nil)
     end
     for _, league in ipairs(leagues) do tab(league.code, league.name) end
@@ -293,7 +307,7 @@ function M.activity(s, actions)
     local tabs, matches, height, arrows = schedule(s, actions)
     local stamp = feed.failed and "重试" or feed.last and os.date("%H:%M", feed.last) or "同步中"
     local refresh = button(s.saveFailed and text("记录异常", amber) or ui.hstack {
-        spacing = 4, icon("Refresh", gray), text(stamp, feed.failed and amber or gray, "caption") },
+        spacing = 4, icon("Refresh"), text(stamp, feed.failed and amber or nil, "caption") },
         "刷新赛程", "refresh", 64, actions.refresh)
     local settings = button(ui.hstack { spacing = 4, icon("Settings"), text("设置") },
         "关注球队与提醒设置", "settings", 64, island.open_settings)
@@ -311,7 +325,7 @@ function M.activity(s, actions)
     if not m then
         local msg = feed.failed and "赛程获取失败" or not feed.last and "正在同步赛程"
             or s.filter == "mine" and "暂无关注或预约比赛" or "等待赛程公布"
-        local mark = icon(feed.failed and "Warning" or "Calendar", mint, "empty:mark")
+        local mark = icon(feed.failed and "Warning" or "Calendar", feed.failed and amber or mint, "empty:mark")
         -- 与有赛程时共用按钮基线；首次启动没有旧列表，仍用短卡。
         local function empty(info, controls)
             return ui.vstack { spacing = 8, padding = { bottom = 4 },

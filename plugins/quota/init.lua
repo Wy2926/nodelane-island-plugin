@@ -3,10 +3,10 @@
 @id          quota
 @name        AI 额度
 @description 查看 Codex、Claude Code、Antigravity、Kiro、豆包、TRAE、DeepSeek Harness 和 WorkBuddy 等平台的订阅、积分与余额，支持同平台多账号、额度预警和 Magpie 本机缓存
-@version     0.4.2
+@version     0.4.4
 @author      NodeLane
 @api         1
-@min_host    0.4.12
+@min_host    0.4.16
 @tags        AI 开发 额度
 @icon        quota.store/icon.png
 ==/IslandPlugin==
@@ -46,8 +46,9 @@ usage = { kind = "activity", label = "额度与余额", resident = "always", des
 ]]
 local http, json, quota = require "island.http", require "island.json", require "island.quota"
 local ui, p, f, prefs = island.ui, require "island.presentation", require "island.forms", island.prefs
-local color = p.color
+local C, color = ui.color, ui.color.text
 local pink, lime, aqua = "#FF376B", "#ACF538", "#35DFF6"
+local accent = C.adaptive(aqua)
 local native = { "codex", "claude", "agy", "kiro", "trae", "workbuddy", "dsh" }
 local plans, wallet_ids
 local wallets = { "deepseek", "kimi", "stepfun", "mimo" }
@@ -1314,9 +1315,9 @@ local function window_tint(row, w)
     if row.error then return color.tertiary end
     local s = island.settings
     -- 按实际剩余比例判断，两个阈值相等时告警优先。
-    if w.left <= s.quota_critical / 100 then return s.quota_critical_color end
-    if w.left <= s.quota_warning / 100 then return s.quota_warning_color end
-    return w.label == "周限额" and s.quota_weekly_color or s.quota_color
+    if w.left <= s.quota_critical / 100 then return C.adaptive(s.quota_critical_color) end
+    if w.left <= s.quota_warning / 100 then return C.adaptive(s.quota_warning_color) end
+    return C.adaptive(w.label == "周限额" and s.quota_weekly_color or s.quota_color)
 end
 
 local function right(width, v)
@@ -1327,18 +1328,24 @@ local function card(row, wide, now)
     local id, data = row.id, row.data
     local src = sources[id]
     local width, side = wide and 416 or 202, wide and 102 or 70
+    -- 卡片只叠加半透明的品牌光晕，避免不透明深色底盖住主题给正文配的底色。
     local glass = ui.canvas(width, 136, function(g)
         g:rect(0, 0, width, 136, { corner = 23, color = g:linear_gradient(0, 0, width, 136,
-            {{0, "#FFFFFF58"}, {0.6, "#FFFFFF13"}, {1, "#FFFFFF2B"}}) })
-        g:rect(1, 1, width - 2, 134, { corner = 22, color = "#10141F" })
+            {{0, "#FFFFFF1A"}, {0.6, "#FFFFFF03"}, {1, "#FFFFFF0B"}}) })
         g:rect(1, 1, width - 2, 134, { corner = 22, color = g:radial_gradient(5, 0, width,
             {{0, src.tint .. "36"}, {1, src.tint .. "03"}}) })
     end)
+    local function details(content)
+        return ui.button(ui.zstack { glass, content }, function() scan(id) end, {
+            key = "show:" .. id, style = "plain", coverage = "bounds", frame = { w = width, h = 136 },
+            accessible_name = "查看 " .. src.name .. " 详情",
+        })
+    end
     -- 余额型卡片（DeepSeek Harness）：没有周期环，只展示余额、今日消耗和累计消耗。
     if id == "dsh" and data.balance then
         local heading = ui.hstack { spacing = 7, text(src.name, wide and "title" or "subtitle"),
             (row.error or data.plan) and ui.text(row.error or data.plan, {
-                style = "subtitle", color = row.error and color.warning or color.secondary, frame = { w = "fill" } })
+                style = "subtitle", color = row.error and C.warning or color.secondary, frame = { w = "fill" } })
                 or ui.spacer(0),
             ui.symbol("ChevronRight", { size = 13, color = color.secondary }) }
         local function stat(label, value, style, tint)
@@ -1346,24 +1353,24 @@ local function card(row, wide, now)
                 ui.text(label, { style = "caption", color = color.secondary }),
                 text(value or "—", style, (not value or row.error) and color.tertiary or tint) }
         end
+        local balance_ink = C.adaptive(src.tint)
         local body
         if wide then
             body = ui.vstack { align = "start", spacing = 10, padding = { x = 18 }, frame = { w = "fill" },
                 heading,
                 ui.hstack { spacing = 34, frame = { w = "fill" },
-                    stat("余额", data.balance, "title", src.tint),
+                    stat("余额", data.balance, "title", balance_ink),
                     stat("今日消耗", data.today, "title"),
                     stat("累计消耗", data.total, "title") } }
         else
             body = ui.vstack { align = "start", spacing = 6, padding = { x = 14 }, frame = { w = "fill" },
                 heading,
-                stat("余额", data.balance, "title", src.tint),
+                stat("余额", data.balance, "title", balance_ink),
                 ui.hstack { spacing = 18, frame = { w = "fill" },
                     stat("今日消耗", data.today, "label"),
                     stat("累计消耗", data.total, "label") } }
         end
-        return ui.button(ui.zstack { glass, body }, function() scan(id) end,
-            { key = "show:" .. id, frame = { w = width, h = 136 }, accessible_name = "查看 " .. src.name .. " 详情" })
+        return details(body)
     end
     local plan = data.plan
     local subtitle = row.error or data.note or (data.expiry and "到期 " .. data.expiry)
@@ -1378,7 +1385,7 @@ local function card(row, wide, now)
         plan and ui.text(plan, { style = "subtitle", color = color.secondary, shrink = false }) or nil,
         ui.symbol("ChevronRight", { size = 13, color = color.secondary, shrink = false }) }
     local meta = ui.vstack { align = "start", spacing = 1, title,
-        subtitle and text(subtitle, "caption", row.error and color.warning or color.secondary) }
+        subtitle and text(subtitle, "caption", row.error and C.warning or color.secondary) }
     local rings, periods = {}, { align = "start", spacing = wide and 8 or 4, frame = { w = "fill" } }
     for i, w in ipairs(data.main) do
         local key, tint = id .. ":" .. i, window_tint(row, w)
@@ -1402,8 +1409,7 @@ local function card(row, wide, now)
         ui.vstack { align = "start", spacing = 14, frame = { w = "fill" }, meta, data.low and ui.vstack(periods) },
     } or ui.vstack { align = "start", spacing = subtitle and 8 or 23, padding = { x = 14 }, meta,
         ui.hstack { spacing = 11, dial, ui.vstack(periods) } }
-    return ui.button(ui.zstack { glass, content }, function() scan(id) end,
-        { key = "show:" .. id, frame = { w = width, h = 136 }, accessible_name = "查看 " .. src.name .. " 详情" })
+    return details(content)
 end
 
 local units = { "", "K", "M", "B", "T", "P" }
@@ -1429,7 +1435,7 @@ local function tokens(s)
         end
     end
     local label = date(stats.date) and "本机 Token 截至 " .. stats.date or "本机累计 Token"
-    return ui.hstack { spacing = 9, text(label, "subtitle", color.secondary), text(value, "title", aqua),
+    return ui.hstack { spacing = 9, text(label, "subtitle", color.secondary), text(value, "title", accent),
         ui.spacer(0), note and text(note, "caption", color.secondary) }
 end
 
@@ -1480,7 +1486,7 @@ local function doubao_usage_detail(row, data, src, s)
                 ui.symbol("ChevronRight", { size = 13, color = color.secondary, shrink = false }),
             }, function() act:set { doubao_group = g.title, offset = 1 } end,
                 { key = "dgroup:" .. row.id .. ":" .. tostring(g.category or g.title), frame = { w = "fill" },
-                    accessible_name = "查看" .. g.title .. "明细" })
+                    style = "plain", accessible_name = "查看" .. g.title .. "明细" })
         end
     else
         local tint = window_tint(row, group.window or { left = group.left or 0 })
@@ -1535,7 +1541,7 @@ local function detail(row, s)
     }
     if row.id == "dsh" then
         local lines = { spacing = 8, align = "start" }
-        if row.error then lines[#lines + 1] = text(row.error, "subtitle", color.warning) end
+        if row.error then lines[#lines + 1] = text(row.error, "subtitle", C.warning) end
         if data.detail then lines[#lines + 1] = text(data.detail, "caption", color.secondary) end
         lines[#lines + 1] = text("今日消耗 " .. (data.today or "—"), "subtitle")
         return back, center, ui.vstack(lines)
@@ -1547,7 +1553,7 @@ local function detail(row, s)
             or row.id == "workbuddy" and "WorkBuddy 官网" or "套餐直连"
         if data.balance then caption = caption .. " · " .. data.balance end
         if row.error then caption = caption .. " · " .. row.error end
-        local lines = { spacing = 6, align = "start", text(caption, "caption", row.error and color.warning or color.secondary) }
+        local lines = { spacing = 6, align = "start", text(caption, "caption", row.error and C.warning or color.secondary) }
         local start = s.offset or 1
         for i = start, math.min(start + 2, #data.windows) do
             local w = data.windows[i]
@@ -1575,7 +1581,7 @@ local function detail(row, s)
     local count = #data.windows
     local lines = { spacing = count <= 3 and 10 or row.error and 2 or 5, align = "start", tokens(s) }
     if row.error then
-        lines[2] = text(row.error, "subtitle", color.warning)
+        lines[2] = text(row.error, "subtitle", C.warning)
     elseif count > 0 and count <= 3 then
         lines[2] = ui.hstack { spacing = 8, text("周期", "caption", color.secondary), ui.spacer(0),
             text("剩余额度", "caption", color.secondary),
@@ -1602,9 +1608,9 @@ local function wallet(rows)
     local tint = single and sources[rows[1].id].tint or "#384A83"
     local card = ui.canvas(416, 148, function(g)
         g:rect(0, 0, 416, 148, { corner = 24, color = g:linear_gradient(0, 0, 120, 144,
-            {{0, "#FFFFFF66"}, {1, "#FFFFFF13"}}) })
+            {{0, "#FFFFFF1A"}, {1, "#FFFFFF13"}}) })
         g:rect(1, 1, 414, 146, { corner = 23, color = g:radial_gradient(380, 130, 390,
-            {{0, tint .. "D6"}, {0.55, tint .. "68"}, {1, "#10141F"}}) })
+            {{0, tint .. "68"}, {0.55, tint .. "36"}, {1, "#10141F10"}}) })
         for i = 0, 3 do
             g:arc(410, 184, 105 + i * 20, 199, 72, { width = 1, color = "#FFFFFF20" })
         end
@@ -1615,7 +1621,7 @@ local function wallet(rows)
         local caption = row.error or (single and "可用余额")
         local title = sources[id].name .. (caption and " · " .. caption or "")
         local line = { spacing = 8, logo(id, single and 24 or 21, "wallet:" .. id),
-            ui.text(title, { style = "title", color = row.error and color.warning or color.primary,
+            ui.text(title, { style = "title", color = row.error and C.warning or nil,
                 frame = { w = "fill" } }) }
         local totals = { spacing = 12 }
         for j, item in ipairs(data or {}) do
@@ -3420,10 +3426,10 @@ island.preview(function(request)
         }) },
         deepseek = { id = "deepseek", data = { { value = "¥128.36", detail = "现金 ¥100.00   赠金 ¥28.36" } } },
     }
-    return { view = view { rows = sample, summary = subscriptions(sample), now = now, stamp = "14:32", page = "agy" }, accent = aqua }
+    return { view = view { rows = sample, summary = subscriptions(sample), now = now, stamp = "14:32", page = "agy" }, accent = accent }
 end)
 
-act = island.activity { id = "usage", channel = "usage", accent = aqua, view = view,
+act = island.activity { id = "usage", channel = "usage", accent = accent, view = view,
     state = { rows = rows, summary = subscriptions(rows), page = quota.page() } }
 island.on("presentation", function(id, mode)
     if id ~= "usage" or mode == presentation then return end

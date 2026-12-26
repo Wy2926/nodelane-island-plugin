@@ -1,9 +1,8 @@
 -- 岛上界面：收起胶囊与按分组翻页的图标网格。只读取模型快照，不发起网络或系统请求。
 local ui, p = island.ui, require "island.presentation"
 
-local M = {}
+local M = { accent = ui.color.adaptive("#FF9F0A") }
 
-local ACCENT = "#FF9F0A"
 local ALL_APPS = "\238\156\157" -- U+E71D，Win10/11 共有的应用网格字形
 local ICON_PATH = "quick-shortcuts.store/icon.png"
 local BODY_WIDTH = 432
@@ -16,7 +15,7 @@ local PLAIN_TILE_HEIGHT = 50
 local function brand_icon(size, key)
   local ok, view = pcall(ui.image, ICON_PATH, { key = key, size = size, fit = "contain" })
   if ok and view then return view end
-  return ui.symbol(ALL_APPS, { key = key, size = math.floor(size * 0.82), color = ACCENT })
+  return ui.symbol(ALL_APPS, { key = key, size = math.floor(size * 0.82), color = M.accent })
 end
 
 local ITEM_SYMBOLS = {
@@ -27,43 +26,18 @@ local ITEM_SYMBOLS = {
   app = ALL_APPS,
 }
 
+local APP_TINT = ui.color.adaptive("#FFB86C")
 local ITEM_TINTS = {
-  url = "#64B5FF",
-  file = "#C7D0E0",
-  folder = "#FFD479",
-  shortcut = "#FFB86C",
-  app = "#FFB86C",
+  url = ui.color.adaptive("#64B5FF"),
+  file = ui.color.adaptive("#C7D0E0"),
+  folder = ui.color.adaptive("#FFD479"),
+  shortcut = APP_TINT,
+  app = APP_TINT,
 }
 
-local function placeholder(item, size)
-  local glyph = ITEM_SYMBOLS[item.kind] or ALL_APPS
-  local tint = ITEM_TINTS[item.kind] or "#C7D0E0"
-  return ui.zstack {
-    frame = { w = size, h = size },
-    align = "center",
-    ui.canvas(size, size, function(g)
-      g:rect(0, 0, size, size, { corner = math.floor(size * 0.24), color = "#FFFFFF14" })
-    end, { key = "ph-bg:" .. item.id }),
-    ui.symbol(glyph, { key = "ph-fg:" .. item.id, size = math.floor(size * 0.5), color = tint }),
-  }
-end
-
-local function emoji_tile(item, size)
-  return ui.zstack {
-    frame = { w = size, h = size },
-    align = "center",
-    ui.canvas(size, size, function(g)
-      g:rect(0, 0, size, size, { corner = math.floor(size * 0.24), color = "#FFFFFF1F" })
-    end, { key = "emoji-bg:" .. item.id }),
-    ui.text(item.icon_emoji, { key = "emoji-fg:" .. item.id, style = "title", transition = "none" }),
-  }
-end
-
 local function icon_view(item, entry, size)
-  if item.icon_mode == "emoji" and item.icon_emoji ~= "" then
-    return emoji_tile(item, size)
-  end
-  if entry and entry.status == "ok" and entry.bytes then
+  local emoji = item.icon_mode == "emoji" and item.icon_emoji ~= ""
+  if not emoji and entry and entry.status == "ok" and entry.bytes then
     -- 自定义图片或站点图标可能超出宿主支持范围，解码失败时退回占位图标。
     local ok, view = pcall(ui.image, { bytes = entry.bytes }, {
       key = "icon:" .. item.id,
@@ -73,7 +47,14 @@ local function icon_view(item, entry, size)
     })
     if ok and view then return view end
   end
-  return placeholder(item, size)
+  return ui.zstack {
+    key = (emoji and "emoji-bg:" or "ph-bg:") .. item.id,
+    frame = { w = size, h = size }, surface = "neutral",
+    emoji and ui.text(item.icon_emoji, { key = "emoji-fg:" .. item.id, style = "title", transition = "none" })
+      or ui.symbol(ITEM_SYMBOLS[item.kind] or ALL_APPS, {
+        key = "ph-fg:" .. item.id, size = math.floor(size * 0.5), color = ITEM_TINTS[item.kind] or ITEM_TINTS.file,
+      }),
+  }
 end
 
 local function tile(item, entry, hooks, width)
@@ -98,6 +79,8 @@ local function tile(item, entry, hooks, width)
     hooks.open(item)
   end, {
     key = "tile:" .. item.id,
+    style = "plain",
+    coverage = "bounds",
     accessible_name = "打开 " .. item.name,
     frame = { w = width, h = show_names and NAMED_TILE_HEIGHT or PLAIN_TILE_HEIGHT },
     shrink = false,
@@ -133,12 +116,11 @@ function M.build(state, hooks)
   if #pages == 0 then
     local add = ui.button(ui.text("添加"), island.open_settings, {
       key = "empty-settings",
-      accent = ACCENT,
+      accent = M.accent,
       accessible_name = "打开设置添加快捷方式",
       frame = { w = 68, h = 36 },
     })
     return {
-      accent = ACCENT,
       compact = compact,
       minimal = minimal,
       expanded = {
@@ -193,7 +175,6 @@ function M.build(state, hooks)
   end
 
   return {
-    accent = ACCENT,
     compact = compact,
     minimal = minimal,
     expanded = {

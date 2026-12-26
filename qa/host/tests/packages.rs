@@ -3,6 +3,8 @@
 mod appdata;
 #[path = "common/temp.rs"]
 mod temp;
+#[path = "packages/themes.rs"]
+mod themes;
 
 use island_core::{
     activity::ChannelPolicy,
@@ -73,18 +75,51 @@ fn files(root: &Path) -> io::Result<BTreeSet<PathBuf>> {
     Ok(result)
 }
 
+fn isolated_paths(dir: &Path) -> RuntimePaths {
+    RuntimePaths {
+        config_dir: dir.join("config"),
+        development: None,
+        state_dir: dir.join("state"),
+        shadow_root: dir.join("shadow"),
+    }
+}
+
+fn install(
+    root: &Path,
+    bytes: &[u8],
+    verified: &package::Verified,
+    notification_sources: &mut String,
+    check: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let r = &verified.release;
+    assert_eq!(package::incompatibility(r.api, r.min_host.as_deref()), None);
+    // 正式插件可以默认接收通知。按签名身份显式关闭，预览联测不读本机消息。
+    let fingerprint = package::sha256(verified.key.as_bytes());
+    notification_sources.push_str(&format!("\"{}@Island-key-{fingerprint}\" = []\n", r.id));
+    let release = managed::Release {
+        id: r.id.clone(),
+        version: r.version.clone(),
+        sha256: r.sha256.clone(),
+        key: verified.key.clone(),
+        manifest: verified.token.clone(),
+        source: "local".into(),
+    };
+    let installed = managed::install(root, release, managed::Mode::Initial, |dest| {
+        fs::create_dir(dest)?;
+        package::extract(bytes, verified, dest).map_err(io::Error::other)?;
+        check(dest)
+    })?;
+    assert!(installed, "未初装签名包：{}", r.id);
+    Ok(())
+}
+
 #[test]
 fn signed_packages_start_in_an_empty_installation() -> Result<(), Box<dyn std::error::Error>> {
     let tmp = temp::TempDir::in_temp("Island packages")?;
     if !appdata::isolated(&tmp.dir)? {
         return Ok(());
     }
-    let paths = RuntimePaths {
-        config_dir: tmp.dir.join("config"),
-        development: None,
-        state_dir: tmp.dir.join("state"),
-        shadow_root: tmp.dir.join("shadow"),
-    };
+    let paths = isolated_paths(&tmp.dir);
     let root = paths.packages_dir();
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let source = repo.join("plugins");
@@ -114,15 +149,12 @@ fn signed_packages_start_in_an_empty_installation() -> Result<(), Box<dyn std::e
     }
     let ids: BTreeSet<_> = missing.keys().cloned().collect();
     assert!(!ids.is_empty());
-    // 正式插件可以默认接收通知。按签名身份显式关闭，预览联测不读本机消息。
     let mut config = String::from("[notification_sources]\n");
     for file in fs::read_dir(repo.join("packages"))? {
         let file = file?;
         let bytes = package::read_file(&file.path())?;
         let verified = package::verify_package(&bytes)?;
         let r = &verified.release;
-        let fingerprint = package::sha256(verified.key.as_bytes());
-        config.push_str(&format!("\"{}@Island-key-{fingerprint}\" = []\n", r.id));
         let binaries = missing
             .remove(&r.id)
             .unwrap_or_else(|| panic!("重复或未配置发行的包：{}", r.id));
@@ -130,7 +162,6 @@ fn signed_packages_start_in_an_empty_installation() -> Result<(), Box<dyn std::e
             file.file_name().to_str().unwrap(),
             format!("{}-{}.island", r.id, r.version)
         );
-        assert_eq!(package::incompatibility(r.api, r.min_host.as_deref()), None);
         // 用本地原图核对线上取回并签入包的字节，防止误用其他插件或旧版本的截图。
         let dir = source.join(&r.id);
         let assets = dir.join("assets");
@@ -155,51 +186,39 @@ fn signed_packages_start_in_an_empty_installation() -> Result<(), Box<dyn std::e
             shot.sha256,
             package::sha256(&fs::read(dir.join("store/expanded.png"))?)
         );
-        let release = managed::Release {
-            id: r.id.clone(),
-            version: r.version.clone(),
-            sha256: r.sha256.clone(),
-            key: verified.key.clone(),
-            manifest: verified.token.clone(),
-            source: "local".into(),
-        };
-        assert!(managed::install(
-            &root,
-            release,
-            managed::Mode::Initial,
-            |dest| {
-                fs::create_dir(dest)?;
-                package::extract(&bytes, &verified, dest).map_err(io::Error::other)?;
-                let mut expected = BTreeSet::new();
-                for entry in fs::read_dir(&dir)? {
-                    let path = entry?.path();
-                    if path.extension().is_some_and(|ext| ext == "lua") {
-                        let name = path.file_name().unwrap();
-                        assert_eq!(fs::read(dest.join(name))?, fs::read(&path)?, "{path:?}");
-                        expected.insert(PathBuf::from(name));
-                    }
-                }
-                let runtime = PathBuf::from(format!("{}.store", r.id));
-                assert_eq!(
-                    Path::new(r.icon.as_ref().unwrap()),
-                    runtime.join("icon.png")
-                );
-                for asset in files(&assets)? {
-                    let name = runtime.join(&asset);
-                    assert_eq!(
-                        fs::read(dest.join(&name))?,
-                        fs::read(assets.join(asset))?,
-                        "{name:?}"
+        install(&root, &bytes, &verified, &mut config, |dest| {
+            let mut expected = BTreeSet::new();
+            for entry in fs::read_dir(&dir)? {
+                let path = entry?.path();
+                if path.extension().is_some_and(|ext| ext == "lua") {
+                    let name = path.file_name().unwrap();
+                    assert!(
+                        fs::read(dest.join(name))? == fs::read(&path)?,
+                        "签名包脚本与源码不符：{path:?}"
                     );
-                    expected.insert(name);
+                    expected.insert(PathBuf::from(name));
                 }
-                for path in binaries {
-                    assert!(expected.insert(path));
-                }
-                assert_eq!(files(dest)?, expected, "安装内容不符：{}", r.id);
-                Ok(())
             }
-        )?);
+            let runtime = PathBuf::from(format!("{}.store", r.id));
+            assert_eq!(
+                Path::new(r.icon.as_ref().unwrap()),
+                runtime.join("icon.png")
+            );
+            for asset in files(&assets)? {
+                let name = runtime.join(&asset);
+                assert_eq!(
+                    fs::read(dest.join(&name))?,
+                    fs::read(assets.join(asset))?,
+                    "{name:?}"
+                );
+                expected.insert(name);
+            }
+            for path in binaries {
+                assert!(expected.insert(path));
+            }
+            assert_eq!(files(dest)?, expected, "安装内容不符：{}", r.id);
+            Ok(())
+        })?;
     }
     assert!(missing.is_empty(), "缺少签名包：{missing:?}");
     fs::create_dir_all(&paths.config_dir)?;
@@ -267,6 +286,8 @@ fn signed_packages_start_in_an_empty_installation() -> Result<(), Box<dyn std::e
             break view.plugins;
         }
     };
+    let export = std::env::var_os("ISLAND_EXPORT_THEME_FRAMES");
+    let mut previews = Vec::new();
     for plugin in &plugins {
         let spec = &plugin.spec;
         assert!(
@@ -291,10 +312,17 @@ fn signed_packages_start_in_an_empty_installation() -> Result<(), Box<dyn std::e
                     level: *level,
                 },
             };
-            routes
+            let response = routes
                 .request_preview(&spec.id, request)?
                 .wait()
                 .unwrap_or_else(|e| panic!("{}/{name}: {e:?}", spec.id));
+            if export.is_some() {
+                let level = match policy {
+                    ChannelPolicy::Activity { .. } => None,
+                    ChannelPolicy::Alert { level, .. } => Some(*level),
+                };
+                previews.push((format!("{}-{name}", spec.id), level, response));
+            }
         }
     }
     for plugin in routes.diagnostics().plugins {
@@ -311,5 +339,9 @@ fn signed_packages_start_in_an_empty_installation() -> Result<(), Box<dyn std::e
         assert!(!plugin.spec.source.try_exists()?);
     }
     host.shutdown()?;
+    if let Some(dir) = export {
+        // 在卸载后反复渲染同一份快照，确保换肤完全不需要业务插件在线。
+        themes::export(Path::new(&dir), &previews)?;
+    }
     Ok(())
 }

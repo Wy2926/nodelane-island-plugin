@@ -1,6 +1,5 @@
 local p = require "island.presentation"
-local ui, color = island.ui, p.color
-local clear = "#FFFFFF00"
+local ui, C = island.ui, island.ui.color
 -- 按钮 Key 随播控凭据变化以撤销旧手势，图标独立续接，避免整排重新入场。
 local play = ui.symbol("Play", { key = "play_icon", size = 34 })
 local pause = ui.symbol("Pause", { key = "play_icon", size = 34 })
@@ -8,25 +7,25 @@ local previous = ui.symbol("Previous", { key = "prev_icon", size = 24 })
 local following = ui.symbol("Next", { key = "next_icon", size = 24 })
 
 local function colors(accent)
-    -- 在宿主黑底上检查 4.5:1 对比度；暗色改用白字，滑块混入白色保留色相。
+    -- 设置和封面缓存保留原色，先保证内置黑底上的可读性，再把前景交给宿主适配。
     local function linear(at)
         local v = tonumber(accent:sub(at, at + 1), 16) / 255
         return v <= 0.04045 and v / 12.92 or ((v + 0.055) / 1.055) ^ 2.4
     end
     local luminance = 0.2126 * linear(2) + 0.7152 * linear(4) + 0.0722 * linear(6)
-    if luminance >= 0.175 then return accent, accent .. "BF" end
+    if luminance >= 0.175 then return C.adaptive(accent), C.adaptive(accent .. "BF") end
     local tint = accent:gsub("%x%x", function(channel)
         return string.format("%02X", (tonumber(channel, 16) + 255) / 2)
     end)
-    return color.primary, tint .. "BF"
+    return C.text.primary, C.adaptive(tint .. "BF")
 end
 
-local function compact_label(s, live)
-    if not s.compact_lyrics then return ui.text(s.caption, { key = "title", color = color.primary }) end
+local function compact_label(s, live, accent)
+    if not s.compact_lyrics then return ui.text(s.caption, { key = "title" }) end
     local row = s.lyrics and s.lyrics[s.line]
     -- 沿用标题的迁移 Key；给封面和间距留出空间，短句按内容收窄。
     return ui.text(row and row.text or live or s.caption, {
-        key = "title", style = "title", color = s.images.accent or color.primary, transition = "none",
+        key = "title", style = "title", color = s.images.accent and accent or nil, transition = "none",
         frame = { min_w = 34, max_w = 102, h = 20 }, scroll = s.scroll or (live and { mode = "bounce" } or nil),
     })
 end
@@ -37,7 +36,7 @@ local function lyrics_page(s, xl, live, accent)
     if not lines or #lines == 0 then
         local message = live or (not lines and s.can_lookup and "正在匹配歌词…")
             or (not s.online_lyrics and "已关闭联网歌词" or "暂无同步歌词")
-        page[1] = ui.text(message, { style = live and "title" or "subtitle", color = live and accent or color.secondary,
+        page[1] = ui.text(message, { style = live and "title" or "subtitle", color = live and accent or nil,
             scroll = live and { mode = "bounce" } or nil,
             padding = { bottom = xl and 80 or 20 } })
         return ui.vstack(page)
@@ -75,8 +74,7 @@ local function lyrics_page(s, xl, live, accent)
             if distance == 0 then style = xl and "kpi" or "title" end
             row[#row + 1] = ui.text(lines[i].text, {
                 key = s.track_id .. ":line:" .. i, frame = { h = height }, padding = padding[slot], style = style,
-                color = distance == 0 and accent or "#C4C4CB",
-                opacity = distance <= 1 and 1 or (distance == 2 and 0.82 or 0.65),
+                color = distance == 0 and accent or (distance == 1 and C.text.secondary or C.text.tertiary),
                 scroll = distance == 0 and s.scroll or nil,
             })
         end
@@ -98,14 +96,14 @@ local function meter(s, volume, tint, actions)
         local output = s.output
         key = "volume:" .. output.id
         left = output.volume == 0 and "静音" or "音量"
-        bar = ui.slider(output.volume, actions.set_volume, { key = key, color = color.secondary })
+        bar = ui.slider(output.volume, actions.set_volume, { key = key, color = C.text.secondary })
         right = math.floor(output.volume * 100 + 0.5) .. "%"
     else
         local position = math.min(s.position, duration)
         key = s.can_seek and s.track_id .. ":seek" or "bar"
         -- 可拖动滑块只接收数值，跟读数按秒更新；只读灰条由宿主连续采样。
         bar = s.can_seek and ui.slider(position / duration, actions.seek, { key = key, color = tint })
-            or ui.progress(s.clock:progress(0, duration * 1000), { key = key, color = color.tertiary })
+            or ui.progress(s.clock:progress(0, duration * 1000), { key = key, color = C.text.tertiary })
         left = timestamp(math.floor(position))
         right = "-" .. timestamp(math.ceil(duration - position))
     end
@@ -113,7 +111,7 @@ local function meter(s, volume, tint, actions)
     local width = 8 * (#timestamp(math.ceil(duration)) + 1)
     local function label(text, suffix)
         return ui.zstack { frame = { w = width },
-            ui.text(text, { key = key .. suffix, style = "metric", color = color.secondary, transition = "numeric" }),
+            ui.text(text, { key = key .. suffix, style = "metric", color = C.text.secondary, transition = "numeric" }),
         }
     end
     return ui.hstack { spacing = 10, label(left, ":pos"), bar, label(right, ":left") }
@@ -130,16 +128,16 @@ local function controls_page(s, xl, timeline, accent, tint, actions)
         local revision = s[action .. "_revision"]
         if revision then key = key .. ":" .. revision end
         return ui.button(icon, run, { key = s.track_id .. key, accessible_name = name, disabled = not run,
-            accent = clear, frame = frame })
+            style = "plain", frame = frame })
     end
     -- 只按客户端回读点亮红心，命令送达不代表喜欢成功。
     local heart = ui.symbol(s.liked and "HeartFill" or "Heart", {
-        key = "like_icon", size = 22, color = s.liked and color.destructive or color.primary,
+        key = "like_icon", size = 22, color = s.liked and C.destructive or C.icon,
     })
     local name = s.liked and "取消喜欢" or (s.like_known and "喜欢" or "切换喜欢")
     local volume = xl and s.output and (s.volume_open or not timeline)
     local speaker = ui.symbol(s.output and s.output.volume == 0 and "Mute" or "Volume", {
-        key = "volume_icon", size = 22, color = volume and accent or color.primary,
+        key = "volume_icon", size = 22, color = volume and accent or C.icon,
     })
     local row = ui.hstack { spacing = 0,
         button(":like", name, heart, "like"),
@@ -148,7 +146,7 @@ local function controls_page(s, xl, timeline, accent, tint, actions)
         button(":next", "下一首", following, "next"),
         ui.button(speaker, s.output and actions.toggle_volume or nil, {
             key = volume and (timeline and "show_progress" or "fold_volume") or "show_volume",
-            frame = frame, accent = clear, disabled = not s.output,
+            frame = frame, style = "plain", disabled = not s.output,
             accessible_name = volume and (timeline and "返回播放进度" or "收起音量条") or "调节系统音量",
         }),
     }
@@ -163,7 +161,7 @@ return function(s, cfg, actions)
     local accent, tint = colors(s.images.accent or cfg.accent)
     local function waveform(width, height)
         return ui.waveform(s.levels, {
-            key = "spectrum", frame = { w = width, h = height }, color = s.playing and accent or color.tertiary,
+            key = "spectrum", frame = { w = width, h = height }, color = s.playing and accent or C.text.tertiary,
         })
     end
     local timeline = cfg.show_progress and s.duration > 0
@@ -184,21 +182,21 @@ return function(s, cfg, actions)
             ui.text(s.caption, { key = "title", style = xl and "kpi" or "title",
                 scroll = { mode = "bounce", delay_ms = 800, end_delay_ms = 800 } }),
             ui.text(s.control_failed and "播控失败，请在播放器中重试" or artist,
-                { key = "sub", style = xl and "title" or "subtitle", color = color.tertiary }),
+                { key = "sub", style = xl and "title" or "subtitle", color = C.text.tertiary }),
         }
         if expandable then
             trailing = ui.button(trailing, actions.toggle_details, { key = s.details and "fold" or "expand",
-                frame = { w = 54, h = 44 }, accent = clear,
+                frame = { w = 54, h = 44 }, style = "plain",
                 accessible_name = s.details and "收起详情" or "展开详情" })
         end
     end
-    local cover = s.images.minimal or ui.symbol("Music", { key = "cover_icon", color = s.playing and accent or color.secondary })
+    local cover = s.images.minimal or ui.symbol("Music", { key = "cover_icon", color = s.playing and accent or C.text.secondary })
     local icon = s.images.compact or ui.symbol("Music", { key = "cover_icon", color = accent })
     return {
         -- 收为小黑条时仍按播放状态请求恢复显示，不依赖当前呈现档位。
         prevent_auto_hide = cfg.prevent_auto_hide and s.playing,
         compact = {
-            leading = ui.hstack { spacing = s.compact_lyrics and 6 or p.gap.inline, icon, compact_label(s, live) },
+            leading = ui.hstack { spacing = s.compact_lyrics and 6 or p.gap.inline, icon, compact_label(s, live, accent) },
             trailing = waveform(26, 22),
             vertical = ui.vstack { spacing = 4, cover, waveform(22, 16) },
         },

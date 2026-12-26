@@ -24,7 +24,8 @@ use island_core::{
         StageEvent,
         preview::{Mode, settled},
     },
-    view::{CanvasOp, Color},
+    theme::palette::{Role, Usage},
+    view::{CanvasBrush, CanvasOp, Color},
 };
 use island_script::{PluginEvent, PluginHost, SettingsUpdate, UnloadResult, discover, package};
 use std::fs;
@@ -258,7 +259,7 @@ fn discovers_header_and_runs_with_real_shipped_ime_dll() {
     );
     package::validate_id(&spec.id).unwrap();
     package::version(&spec.version).unwrap();
-    assert_eq!(spec.min_host.as_deref(), Some("0.4.2"));
+    assert_eq!(spec.min_host.as_deref(), Some("0.4.15"));
     assert_eq!(
         spec.policy.channels["status"],
         ChannelPolicy::Activity {
@@ -332,7 +333,14 @@ fn tracks_mode_caps_settings_and_grades_controls_for_us_layout_and_password_box(
     // Caps Lock 开启与关闭联动 active、强调色与提醒
     let caps_on = trigger(&host, "caps_on");
     let cs = status_of(&caps_on);
-    assert!(cs.active && cs.accent == Some(Color::rgb(0xFF9F0A)));
+    assert!(cs.active);
+    assert_eq!(
+        cs.accent,
+        Some(Color {
+            role: Role::Adaptive,
+            ..Color::rgb(0xFF9F0A)
+        })
+    );
     assert_eq!(texts_in(&compact(cs), Slot::CompactLeading), ["中", "A"]);
     assert_eq!(alerts_of(&caps_on, "caps").len(), 1);
 
@@ -575,10 +583,27 @@ fn punctuation_icon_and_button_follow_the_output_in_the_same_window() {
         let Paint::Canvas(icon) = &row.primitives.last().unwrap().paint else {
             panic!("标点图标缺失")
         };
-        assert!(matches!(
-            (chinese, icon.ops.first()),
-            (true, Some(CanvasOp::Arc { .. })) | (false, Some(CanvasOp::Rect { .. }))
-        ));
+        match (chinese, icon.ops.first()) {
+            (
+                true,
+                Some(CanvasOp::Arc {
+                    color: CanvasBrush::Solid(c),
+                    ..
+                }),
+            ) => {
+                assert_eq!((c.role, c.usage), (Role::Adaptive, Usage::Icon));
+            }
+            (
+                false,
+                Some(CanvasOp::Rect {
+                    color: CanvasBrush::Solid(c),
+                    ..
+                }),
+            ) => {
+                assert_eq!(c.role, Role::Secondary);
+            }
+            _ => panic!("标点图标与输出不一致"),
+        }
         let view = expanded(status);
         assert!(has_text(
             &view,
@@ -685,6 +710,7 @@ fn custom_layouts_update_in_place_and_skip_unsupported_indicators() {
     }
     cfg.insert("mode_label".into(), "custom".into());
     cfg.insert("zh_tag".into(), "拼音".into());
+    cfg.insert("zh_color".into(), "#123456".into());
     cfg.insert("lower_tag".into(), "小写".into());
     cfg.insert("shape_icon".into(), false.into());
     cfg.insert("punct_icon".into(), false.into());
@@ -701,7 +727,9 @@ fn custom_layouts_update_in_place_and_skip_unsupported_indicators() {
         row.primitives
             .iter()
             .any(|p| matches!(&p.paint, Paint::Text(t)
-        if t.text.content.as_ref() == "句读" && t.text.color == Some(Color::rgb(0x87F7AD))))
+            if t.text.content.as_ref() == "句读" && t.text.color == Some(Color {
+                role: Role::Adaptive, usage: Usage::Text, ..Color::rgb(0x87F7AD)
+            })))
     );
     let full = expanded(&all);
     assert!(
@@ -726,7 +754,10 @@ fn custom_layouts_update_in_place_and_skip_unsupported_indicators() {
     cfg.insert("badge_style".into(), "keycap".into());
     let keycap = compact(&apply(&mut host, &cfg));
     assert_eq!(keycap.primitives.len(), 5);
-    assert!(matches!(keycap.primitives[0].paint, Paint::Canvas(_)));
+    // 键帽透明度取设置原色；颜色引用只用于前景和下划线。
+    assert!(matches!(&keycap.primitives[0].paint, Paint::Canvas(c)
+        if matches!(c.ops.first(), Some(CanvasOp::Rect { color: CanvasBrush::Solid(ink), .. })
+            if *ink == Color::rgba(0x12345633))));
     cfg.insert("compact_layout".into(), "stacked".into());
     let grid = compact(&apply(&mut host, &cfg));
     assert!(grid.size.width < row.size.width);
@@ -735,6 +766,9 @@ fn custom_layouts_update_in_place_and_skip_unsupported_indicators() {
     cfg.insert("compact_layout".into(), "split".into());
     cfg.insert("badge_style".into(), "line".into());
     let split = compact(&apply(&mut host, &cfg));
+    assert!(matches!(&split.primitives[0].paint, Paint::Canvas(c)
+        if matches!(c.ops.first(), Some(CanvasOp::Rect { color: CanvasBrush::Solid(ink), .. })
+            if ink.role == Role::Adaptive && ink.usage == Usage::Stroke)));
     assert_eq!(texts_in(&split, Slot::CompactLeading), ["拼音", "小写"]);
     assert_eq!(texts_in(&split, Slot::CompactTrailing), ["半角", "句读"]);
 

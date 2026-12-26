@@ -3,10 +3,10 @@
 @id          feishu
 @name        飞书消息
 @description 接收本机飞书弹窗和 Windows 通知，分类提醒，点击飞书图标查看积压通知
-@version     0.1.0
+@version     0.1.2
 @author      NodeLane
 @api         1
-@min_host    0.4.2
+@min_host    0.4.15
 @icon        feishu.store/icon.png
 @tags        消息 飞书
 ==/IslandPlugin==
@@ -37,7 +37,7 @@ local ui = island.ui
 local p = require "island.presentation"
 local apps = require "island.apps"
 local feishu = require "island.feishu"
-local source, icon, blue = "com.electron.Feishu", "feishu.store/icon.png", "#73CBFF"
+local source, icon, blue = "com.electron.Feishu", "feishu.store/icon.png", ui.color.adaptive("#73CBFF")
 
 local function images(avatar)
   local function image(size)
@@ -135,13 +135,19 @@ local function entry(row)
   return ui.hstack { frame = { w = "fill", h = 44 }, spacing = 8,
     ui.button(content, function()
       if open() then ignore() end
-    end, { key = "open:" .. row.id, accessible_name = "打开 " .. name, frame = { w = "fill", h = 44 } }),
+    end, { key = "open:" .. row.id, style = "plain", accessible_name = "打开 " .. name, frame = { w = "fill", h = 44 } }),
     ui.button(ui.symbol("Dismiss", { size = 14, color = p.color.secondary }), ignore,
       { key = "ignore:" .. row.id, accessible_name = "忽略 " .. name }) }
 end
 
 local badge = ui.zstack { key = "source", align = "end", frame = { w = "fit" }, logo.small,
-  ui.progress(1, { color = p.color.destructive, frame = { w = 8, h = 8 } }) }
+  -- 用底面的配套前景描内环，隔开原图和直径 6 DIP 的实心圆。
+  ui.zstack { surface = "destructive", frame = { w = 10, h = 10 },
+    ui.canvas(10, 10, function(g)
+      g:arc(5, 5, 4, 0, 360, { width = 2, color = ui.color.text.primary })
+    end),
+  },
+}
 local function inbox_view(s)
   local count, mentions, pages = #s.rows, 0, { key = "pages" }
   for _, row in ipairs(s.rows) do

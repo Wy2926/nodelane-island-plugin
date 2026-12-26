@@ -1,12 +1,12 @@
 # 网易邮箱大师
 
-`plugins/netease-mailmaster/` 适用于 Windows x64 和 Island 0.4.9 起的宿主，按网易邮箱大师 5.0.1.1012 的本机索引和界面开发。需要先在客户端登录并开启同步。客户端更新可能改变索引或窗口控件。
+`plugins/netease-mailmaster/` 适用于 Windows x64 和 Island 0.4.15 起的宿主，按网易邮箱大师 5.0.1.1012 的本机索引和界面开发。需要先在客户端登录并开启同步。客户端更新可能改变索引或窗口控件。
 
 ## 源码调试与打包
 
-在 Island 插件商店搜索「网易邮箱大师」安装，也可[本地导入](../../docs/guide/publish.md#本地导入) [1.4.2 签名包](../../packages/netease-mailmaster-1.4.2.island)。
+在 Island 插件商店搜索「网易邮箱大师」安装，也可[本地导入](../../docs/guide/publish.md#本地导入) [1.4.3 签名包](../../packages/netease-mailmaster-1.4.3.island)。
 
-从源码构建时，按[开发指南](../../docs/guide/index.md)设置 0.4.9 或更高版本的 `$island` 和 `$cli`。以下 PowerShell 命令从仓库根目录执行。构建此插件需要 .NET Framework 4.8 x64 及其 WPF 组件。
+从源码构建时，按[开发指南](../../docs/guide/index.md)设置 0.4.15 或更高版本的 `$island` 和 `$cli`。以下 PowerShell 命令从仓库根目录执行。构建此插件需要 .NET Framework 4.8 x64 及其 WPF 组件。
 
 ```powershell
 $dir = & .\plugins\netease-mailmaster\stage.ps1

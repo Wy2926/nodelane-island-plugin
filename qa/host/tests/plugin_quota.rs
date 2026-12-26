@@ -17,10 +17,11 @@ use activity::{button, change, click, expanded, present, step, view_after};
 use island_core::{
     Stage,
     activity::{ActivityId, ActivitySnapshot, HostCommand, Presentation},
-    geometry::Viewport,
+    geometry::{Point, Viewport},
     layout::{self, CompactKind, Identity, Layout, Monospace, NodeId, Paint},
     prefs::{PrefsNode, SettingValue},
     stage::{Gesture, Input, NavigationKey},
+    theme::palette::Role,
     view::{Color, Rect, Size, ViewKind},
 };
 use island_script::{PluginHost, UnloadResult};
@@ -595,7 +596,12 @@ impl Island {
         let mut point = None;
         self.stage.draw_commands(|c| {
             if c.interactive && c.node == &node {
-                point = Some(c.rect.midpoint());
+                // 从卡片右上角进入对应账号；其他操作仍点中心。
+                point = Some(if key.starts_with("show:") {
+                    Point::new(c.rect.right() - 1., c.rect.y + 1.)
+                } else {
+                    c.rect.midpoint()
+                });
             }
         });
         let point = point.unwrap_or_else(|| panic!("当前页无法点击 {key}"));
@@ -642,6 +648,7 @@ impl Island {
     fn check(&self, page: u8, cards: &[&str]) {
         let mut index = None;
         let mut visible = vec![];
+        let mut previous_right = None;
         self.stage.draw_commands(|c| {
             if let Paint::PageIndicator { count, .. } = c.paint
                 && c.opacity > 0.99
@@ -649,10 +656,25 @@ impl Island {
                 index = Some((c.progress.unwrap() * f32::from(count - 1)).round() as u8 + 1);
             }
             if c.interactive
-                && matches!(c.paint, Paint::Button(_))
+                && let Paint::Button(b) = c.paint
                 && let NodeId::Stable(Identity::Key(k)) = c.node
                 && let Some(id) = k.0.strip_prefix("show:")
             {
+                assert!(b.plain && b.bounds);
+                assert_eq!(c.radius, 0.);
+                let r = c.rect.outset(-1.);
+                for x in [r.x, r.right()] {
+                    for y in [r.y, r.bottom()] {
+                        let hit = self.stage.hit_test(Point::new(x, y)).unwrap();
+                        assert_eq!(&hit.button.unwrap().0, c.node);
+                    }
+                }
+                // 双卡之间的空隙不属于任一账号。
+                if let Some(edge) = previous_right {
+                    let gap = Point::new((edge + c.rect.x) * 0.5, c.rect.midpoint().y);
+                    assert!(self.stage.hit_test(gap).unwrap().button.is_none());
+                }
+                previous_right = Some(c.rect.right());
                 visible.push(id);
             }
         });
@@ -834,13 +856,19 @@ fn subscriptions_wallets_remember_page_and_cancel() {
 
 #[test]
 fn remaining_colors_update_in_place_at_both_thresholds() {
+    let adaptive = |rgb| {
+        Some(Color {
+            role: Role::Adaptive,
+            ..Color::rgb(rgb)
+        })
+    };
     let (_guard, f) =
         fixture("agy=false\nenvironment=false\nwallets=[{id='a',platform='kimi',enabled=false}]");
     let mut host = f.start();
     present(&host, Some(Presentation::Expanded));
     let initial = view_after(&host, "plans");
     assert!(initial.primitives.iter().any(|p| matches!(p.paint,
-        Paint::Ring(r) if r.value == 0.30 && r.color == Some(Color::SEMANTIC_WARNING))));
+        Paint::Ring(r) if r.value == 0.30 && r.color == adaptive(0xFF9F0A))));
     change(
         &mut host,
         toml::toml! {
@@ -859,7 +887,7 @@ fn remaining_colors_update_in_place_at_both_thresholds() {
         (0.35, "35%", 0xFFCC33),
         (0.91, "91%", 0x3399FF),
     ] {
-        let tint = Some(Color::rgb(rgb));
+        let tint = adaptive(rgb);
         let ring = |v: &Layout| {
             v.primitives
                 .iter()
@@ -870,10 +898,13 @@ fn remaining_colors_update_in_place_at_both_thresholds() {
         assert!(full.primitives.iter().any(|p| matches!(&p.paint,
             Paint::Text(t) if t.text.content.as_ref() == label && t.text.color == tint)));
     }
+    assert!(
+        matches!(&button(&full, "查看 Claude 详情").paint, Paint::Button(b) if b.plain && b.bounds)
+    );
     click(&host, &full, "查看 Claude 详情");
     let detail = view_after(&host, "sync");
     assert!(detail.primitives.iter().any(|p| matches!(p.paint,
-        Paint::Progress(r) if r.value == 0.35 && r.color == Some(Color::rgb(0xFFCC33)))));
+        Paint::Progress(r) if r.value == 0.35 && r.color == adaptive(0xFFCC33))));
     change(
         &mut host,
         toml::toml! { quota_warning = 30 quota_weekly_color = "#B2E060" },
@@ -881,9 +912,9 @@ fn remaining_colors_update_in_place_at_both_thresholds() {
     let updated = step(&host, "recolor").unwrap();
     let small = compact(&updated, None);
     assert!(small.primitives.iter().any(|p| matches!(p.paint,
-        Paint::Ring(r) if r.value == 0.30 && r.color == Some(Color::rgb(0xFF1166)))));
+        Paint::Ring(r) if r.value == 0.30 && r.color == adaptive(0xFF1166))));
     assert!(small.primitives.iter().any(|p| matches!(p.paint,
-        Paint::Ring(r) if r.value == 0.35 && r.color == Some(Color::rgb(0xB2E060)))));
+        Paint::Ring(r) if r.value == 0.35 && r.color == adaptive(0xB2E060))));
     assert_eq!(host.unload("quota"), UnloadResult::Exited);
 }
 
@@ -1141,6 +1172,8 @@ fn harness_retries_direct_and_keeps_the_balance_when_cost_fails() {
     click(&host, &v, "刷新额度与余额");
     let v = view_after(&host, "cost_error");
     assert!(has(&v, "¥8.25") && has(&v, "¥12.50") && !has(&v, "¥3.25"));
+    assert!(matches!(&button(&v, "查看 DeepSeek Harness 详情").paint,
+        Paint::Button(b) if b.plain && b.bounds));
     click(&host, &v, "查看 DeepSeek Harness 详情");
     let detail = view_after(&host, "sync");
     assert!(has(&detail, "现金") && !has(&detail, "Token"));
@@ -1480,7 +1513,7 @@ fn codex_desktop_login_survives_a_failed_first_lookup_and_recovers() {
     let limited = view_after(&host, "limited");
     assert!(has(&limited, "请求过于频繁") && has(&limited, "88%"));
     assert!(limited.primitives.iter().any(|p| matches!(p.paint,
-        Paint::Ring(r) if r.value == 0.88 && r.color == Some(Color::TEXT_TERTIARY))));
+        Paint::Ring(r) if r.value == 0.88 && r.color == Some(Color::semantic(Role::Tertiary)))));
     // 其他账号的读数不能覆盖当前账号；CLI 接管后，隐藏仍须回收子进程。
     click(&host, &limited, "刷新额度与余额");
     step(&host, "other");
@@ -1504,6 +1537,8 @@ fn doubao_drills_down_into_valid_quota_groups() {
     click(&host, &cards, "查看 豆包 详情");
     let groups = view_after(&host, "sync");
     assert!(has(&groups, "可用 1,545 / 2,150 积分") && has(&groups, "创作"));
+    assert!(matches!(&button(&groups, "查看赠送明细").paint,
+        Paint::Button(b) if b.plain && !b.bounds));
     click(&host, &groups, "查看赠送明细");
     let gifts = view_after(&host, "sync");
     assert!(has(&gifts, "活动") && has(&gifts, "到期") && !has(&gifts, "已过期"));

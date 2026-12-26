@@ -2,7 +2,8 @@
 local ffi = require "ffi"
 ffi.cdef [[ uint32_t __stdcall WaitForSingleObject(void *, uint32_t); ]]
 local kernel = ffi.load("kernel32")
-local ui = {}
+local ui = { color = { text = { primary = {}, secondary = {} }, divider = {},
+  adaptive = function(seed) return { seed = seed } end } }
 for _, name in ipairs { "image", "text", "symbol", "button", "hstack", "vstack", "spacer", "zstack" } do
   ui[name] = function(...) return { kind = name, ... } end
 end
@@ -14,10 +15,10 @@ end
 function read_preview(view)
   local rows=view.expanded.center[1]
   local panel=view.expanded.bottom[1][1][1]
-  local fields=panel[2][1]
   assert(rows[1][1][1][1]=="主题" and rows[2][1][1][1]=="发件人")
-  assert(panel[1].kind=="canvas" and #panel[1].rects==2 and fields[1][1]=="正文")
-  return fields[2][1],rows[1][1][2][1],rows[2][1][2][1]
+  assert(panel.surface=="neutral" and panel[1][1]=="正文")
+  assert(panel[2].kind=="canvas" and panel[2].rects[1][5].color==ui.color.divider)
+  return panel[3][1],rows[1][1][2][1],rows[2][1][2][1]
 end
 calls, waits, events, alerts, opened = {}, {}, {}, {}, 0
 island = { ui = ui, settings = { show_zero = true, duration = 6, preview = true } }

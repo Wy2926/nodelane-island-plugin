@@ -18,6 +18,7 @@ use island_core::{
     layout::{self, Layout, Monospace, Paint, Primitive},
     prefs::PrefsNode,
     stage::StageEvent,
+    theme::palette::{Role, SurfaceId},
 };
 use island_script::{PluginHost, UnloadResult};
 use std::{
@@ -147,6 +148,9 @@ fn loads_groups_icons_failed_open_notice_and_unloads() {
     };
     let view = expanded(&snapshot.views);
 
+    // 品牌橙和内置警告色同值，仍应保留自己的取色意图。
+    assert_eq!(snapshot.accent.unwrap().role, Role::Adaptive);
+
     // 收起胶囊与展开头部
     assert!(has_text(&view, "快捷打开"));
     assert!(has_text(&view, "常用 · 第 1/2 页"));
@@ -162,6 +166,7 @@ fn loads_groups_icons_failed_open_notice_and_unloads() {
     // 每个图标格的名称都必须水平居中在图标正下方，不能因固定文字宽度而偏左。
     for label in ["打开 项目文件夹", "打开 失效链接", "打开 火箭"] {
         let tile = button(&view, label);
+        assert!(matches!(&tile.paint, Paint::Button(b) if b.plain && b.bounds));
         let name = view
             .primitives
             .iter()
@@ -184,6 +189,13 @@ fn loads_groups_icons_failed_open_notice_and_unloads() {
     // 文件夹图标已异步解码为图像；缺失目标退回占位符号
     assert!(tile_has_image(&view, "打开 项目文件夹"));
     assert!(!tile_has_image(&view, "打开 失效链接"));
+    for label in ["打开 失效链接", "打开 火箭"] {
+        let tile = button(&view, label);
+        assert!(view.primitives.iter().any(|p| {
+            p.parent_button.as_ref() == Some(&tile.id)
+                && matches!(p.paint, Paint::Surface(c) if c.surface == SurfaceId::Neutral)
+        }));
+    }
 
     // 点击失效目标不会启动外部程序，只更新副标题提示
     click(&host, &snapshot, &view, "打开 失效链接");

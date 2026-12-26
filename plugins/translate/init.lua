@@ -3,10 +3,10 @@
 @id          translate
 @name        划词翻译
 @description 选中文字后点击光标旁的「译」，将选区发送给所选翻译服务
-@version     0.1.10
+@version     0.1.11
 @author      NodeLane
 @api         1
-@min_host    0.4.2
+@min_host    0.4.15
 @icon        translate.store/icon.png
 ==/IslandPlugin==
 
@@ -178,7 +178,7 @@ local function result(job)
       local status = job.feedback or (not job.done and "已译 " .. job.count .. " 段 · 继续中")
       if size ~= "xl" and not source then
         center = ui.vstack { spacing = p.gap.title, align = "start",
-          ui.text(status or pair .. " · " .. provider, { key = "pair", style = "subtitle", color = p.color.secondary }),
+          ui.text(status or pair .. " · " .. provider, { key = "pair", style = "subtitle" }),
           ui.text(job.original, { key = "original", style = "label", lines = 2 }),
         }
       else
@@ -191,7 +191,7 @@ local function result(job)
     compact = { leading = mark }, minimal = mark,
     expanded = {
       size = size or "s",
-      leading = ui.text("译", { key = "mark", style = "kpi", color = p.color.accent, frame = { w = "fill" } }),
+      leading = ui.text("译", { key = "mark", style = "kpi", color = ui.color.accent, frame = { w = "fill" } }),
       center = center, bottom = body, trailing = action,
     },
   }
@@ -206,7 +206,7 @@ island.preview(function(request)
       count = 1, done = true, from = en and languages.zh or languages.en,
       original = en and zh_text or en_text, translated = en and en_text or zh_text,
       copy = preview, toggle = preview,
-    }, accent = p.color.accent }
+    }, accent = ui.color.accent }
   end
 end)
 
@@ -328,7 +328,7 @@ local function on_selection(token)
   end
 
   job.handle = island.transient {
-    view = result(job), accent = p.color.accent,
+    view = result(job), accent = ui.color.accent,
     on_expand = job.resume,
     on_end = function() if active == job then finish(false) end end,
   }

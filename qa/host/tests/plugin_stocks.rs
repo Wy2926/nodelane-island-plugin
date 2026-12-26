@@ -27,7 +27,8 @@ use island_core::{
         SettingValue,
     },
     stage::{CanvasHover, StageEvent},
-    view::{CanvasOp, ViewKind},
+    theme::palette::{Role, Usage},
+    view::{CanvasBrush, CanvasOp, Color, ViewKind},
 };
 use island_script::{PluginEvent, PluginHost, PrefsSession, UnloadResult};
 use prefs::page;
@@ -244,15 +245,38 @@ fn has(v: &Layout, text: &str) -> bool {
         .any(|p| matches!(&p.paint, Paint::Text(t) if t.text.content.contains(text)))
 }
 
-fn hover_chart(host: &PluginHost, v: &Layout, point: Option<(f32, f32)>) {
-    let canvas = v
-        .primitives
+const UP: Color = Color {
+    role: Role::Adaptive,
+    ..Color::rgb(0xFF626D)
+};
+const DOWN: Color = Color {
+    role: Role::Adaptive,
+    ..Color::rgb(0x36D69B)
+};
+
+#[track_caller]
+fn assert_ink(view: &Layout, text: &str, color: Option<Color>) {
+    assert!(
+        view.primitives
+            .iter()
+            .any(|p| matches!(&p.paint, Paint::Text(t)
+        if &*t.text.content == text && t.text.color == color)),
+        "{text}"
+    );
+}
+
+fn minute_chart(v: &Layout) -> &layout::Primitive {
+    v.primitives
         .iter()
         .find(|p| {
             p.path.slot == Slot::Bottom
                 && matches!(&p.paint, Paint::Canvas(c) if (c.width, c.height) == (320., 118.))
         })
-        .expect("缺少详情分时画布");
+        .expect("缺少详情分时画布")
+}
+
+fn hover_chart(host: &PluginHost, v: &Layout, point: Option<(f32, f32)>) {
+    let canvas = minute_chart(v);
     assert!(host.route(StageEvent::CanvasHover(CanvasHover {
         owner: Owner::Activity(activity_id()),
         node: canvas.id.clone(),
@@ -401,6 +425,59 @@ fn quotes_selection_minute_cancellation_and_unload() {
         "watchlist=[{id='a',code='600519'}]".parse().unwrap(),
     );
     step(&host, "expect sh600519");
+    assert_eq!(host.unload("stocks"), UnloadResult::Exited);
+}
+
+#[test]
+fn quote_colors_follow_the_sign_of_the_displayed_price() {
+    let f = fixture(WATCH);
+    let mut host = f.start();
+    step(&host, "quotes 10.10 3.960");
+    present(&host, Some(Presentation::Expanded));
+    let overview = view_after(&host, "no_min");
+    assert_ink(&overview, "+1.00%", Some(UP));
+    assert_ink(&overview, "-1.00%", Some(DOWN));
+    assert_ink(&overview, "—", Some(Color::semantic(Role::Secondary)));
+    assert!(
+        matches!(&button(&overview, "查看平安银行").paint, Paint::Button(b) if b.plain && b.bounds)
+    );
+    click(&host, &overview, "查看平安银行");
+    view_after(&host, "expect sz000001");
+    let live = view_after(
+        &host,
+        r#"minutes {"code":0,"data":{"sz000001":{"data":{"date":"20261217","data":["0930 9.90 10","1000 10.10 15"]}}}}"#,
+    );
+    assert_ink(&live, "+1.00%", Some(UP));
+    hover_chart(&host, &live, Some((0., 0.5)));
+    let hovered = view_after(&host, "no_min");
+    assert_ink(&hovered, "-1.00%", Some(DOWN));
+    assert_ink(&hovered, "9.90", Some(DOWN));
+    // 首笔下跌、最新价上涨，箭头和准星跟随首笔，整条分时曲线保留最新方向。
+    let arrow = Color {
+        usage: Usage::Icon,
+        ..DOWN
+    };
+    assert!(hovered.primitives.iter().any(|p| matches!(&p.paint, Paint::Canvas(c)
+        if c.width == 22. && matches!(&c.ops[0], CanvasOp::Path { color: CanvasBrush::Solid(color), .. } if *color == arrow))));
+    let Paint::Canvas(chart) = &minute_chart(&hovered).paint else {
+        unreachable!()
+    };
+    let line = Color {
+        usage: Usage::Series,
+        ..UP
+    };
+    let point = Color {
+        usage: Usage::Series,
+        ..DOWN
+    };
+    assert!(
+        chart.ops.iter().any(
+            |op| matches!(op, CanvasOp::Path { color: CanvasBrush::Solid(c), .. } if *c == line)
+        )
+    );
+    assert!(chart.ops.iter().any(
+        |op| matches!(op, CanvasOp::Rect { color: CanvasBrush::Solid(c), .. } if *c == point)
+    ));
     assert_eq!(host.unload("stocks"), UnloadResult::Exited);
 }
 
@@ -769,6 +846,7 @@ fn threshold_edges_grouping_quiet_day_and_recovery() {
     step(&host, "quotes 10.00 4.000");
     let a = triggered(&host, "9.80 4.000");
     let v = banner(&a);
+    assert_eq!(a.accent, Some(DOWN));
     assert!(has(&v, "跌至 9.8") && has(&v, "跌幅达 2%"));
     let b = button(&v, "今日静音");
     assert!(host.route(StageEvent::Click {
@@ -913,22 +991,13 @@ fn send_sina(host: &PluginHost, cmd: &str, body: &[u8]) {
 }
 
 fn chart_paths(v: &Layout) -> usize {
-    v.primitives
+    let Paint::Canvas(c) = &minute_chart(v).paint else {
+        unreachable!()
+    };
+    c.ops
         .iter()
-        .find_map(|p| match &p.paint {
-            Paint::Canvas(c)
-                if p.path.slot == Slot::Bottom && (c.width, c.height) == (320., 118.) =>
-            {
-                Some(
-                    c.ops
-                        .iter()
-                        .filter(|op| matches!(op, CanvasOp::Path { .. }))
-                        .count(),
-                )
-            }
-            _ => None,
-        })
-        .unwrap_or(0)
+        .filter(|op| matches!(op, CanvasOp::Path { .. }))
+        .count()
 }
 
 fn search_card(p: &PrefsPage) -> &[PrefsNode] {
@@ -1791,6 +1860,19 @@ watchlist = [{id="bank", code="000001"}, {id="gold", code="AU0"}, {id="bond", co
         "1960.5亿",
     ] {
         assert!(has_on_page(&stock_v, 1, expected), "缺少 {expected}");
+    }
+    // 成交额用普通前景，买卖两侧的文字和深度条保持对应，条形图单独带透明度。
+    assert_ink(&stock_v, "15.42亿", None);
+    for (label, ink) in [("买 10.09", UP), ("卖 10.10", DOWN)] {
+        assert_ink(&stock_v, label, Some(ink));
+        let bar = Color {
+            usage: Usage::Series,
+            a: 0xC8,
+            ..ink
+        };
+        assert!(stock_v.primitives.iter().any(|p| p.page == Some(1)
+            && matches!(&p.paint, Paint::Canvas(c) if c.ops.iter().any(|op|
+                matches!(op, CanvasOp::Rect { color: CanvasBrush::Solid(color), .. } if *color == bar)))));
     }
 
     click(&host, &stock_v, "返回自选总览");

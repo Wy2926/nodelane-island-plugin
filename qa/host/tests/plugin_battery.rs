@@ -15,6 +15,7 @@ use island_core::{
     arbiter::Owner,
     layout::{self, CompactKind, Identity, Layout, Monospace, NodeId, Paint, Primitive, Slot},
     stage::StageEvent,
+    theme::palette::Role,
     view::{Color, Rect, ViewKind},
 };
 use island_script::{PluginEvent, PluginHost, SettingsUpdate, UnloadResult, discover};
@@ -301,8 +302,10 @@ fn alert(commands: Vec<HostCommand>, pct: u8) -> AlertSnapshot {
     assert!(expanded.has_elements());
     if a.channel.as_ref() == "low" {
         text_at(&expanded, Slot::Center, &format!("剩余 {pct}%"));
+        assert!(matches!(&dismiss_button(&expanded).paint,
+            Paint::Button(b) if b.accessible_name.as_deref() == Some("关闭本次低电量提醒")));
         assert_eq!((a.duration, a.ttl), (None, DEFAULT_ALERT_TTL));
-        assert_eq!(a.accent, Some(Color::SEMANTIC_WARNING));
+        assert_eq!(a.accent, Some(Color::semantic(Role::Warning)));
     }
     a
 }
@@ -354,7 +357,7 @@ fn check_critical_layout(a: &AlertSnapshot) -> Layout {
     };
     assert_eq!(
         (&*metric.content, metric.color),
-        ("8%", Some(Color::SEMANTIC_DESTRUCTIVE))
+        ("8%", Some(Color::semantic(Role::Destructive)))
     );
     // 用户在横幅与强提醒间切换时，复用同一份快照，徽标与关闭按钮按实际 Slot 排版。
     for (tier, width, side, radius, glyph, row) in [

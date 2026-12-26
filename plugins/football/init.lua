@@ -3,10 +3,10 @@
 @id          football
 @name        足球比分
 @description 五大联赛赛程、比分与技术统计，跨联赛关注球队，预约开球和改期提醒，可隐藏比分防剧透
-@version     0.2.2
+@version     0.2.3
 @author      NodeLane
 @api         1
-@min_host    0.4.13
+@min_host    0.4.15
 @icon        football.store/icon.png
 @tags        资讯 生活 足球 英超 西甲 德甲 意甲 法甲 赛程 比分 开球提醒 防剧透
 ==/IslandPlugin==

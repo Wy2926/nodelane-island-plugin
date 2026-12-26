@@ -20,12 +20,13 @@ mod support;
 use forms::{collection, rows};
 use inbox::{activity, button, click, compact, expanded, press, step};
 use island_core::{
-    activity::{ActivitySnapshot, HostCommand},
+    activity::{ActivitySnapshot, HostCommand, Presentation},
     arbiter::Owner,
     layout::{Identity, Layout, NodeId, Paint},
     prefs::{ActionId, PrefsInput, PrefsNode, SettingValue},
     stage::{StageEvent, TextEdit},
-    view::{Color, EditorEvent, Rect, SymbolId},
+    theme::palette::{Role, SurfaceId},
+    view::{CanvasBrush, CanvasOp, Color, EditorEvent, Rect, SymbolId},
 };
 use island_script::{PluginEvent, PluginHost, UnloadResult, package};
 use prefs::page;
@@ -85,7 +86,8 @@ fn has(view: &Layout, text: &str) -> bool {
 fn has_code(view: &Layout) -> bool {
     view.primitives.iter().any(|p| {
         matches!(&p.paint, Paint::Text(t)
-            if &*t.text.content == "012345" && t.text.color == Some(Color::rgb(0x58E1C2))
+            if &*t.text.content == "012345"
+            && t.text.color == Some(Color { role: Role::Adaptive, ..Color::rgb(0x58E1C2) })
             && t.text.spans.iter().all(|s| !s.highlight))
     })
 }
@@ -97,13 +99,48 @@ fn logo_hash(name: &str) -> u64 {
         .source_hash
 }
 
+fn unread_dots(view: &Layout) -> usize {
+    let mut count = 0;
+    for (i, dot) in view.primitives.iter().enumerate() {
+        if dot.paint != Paint::Surface(Color::surface(SurfaceId::Destructive)) {
+            continue;
+        }
+        // 底面和描边同心、同尺寸，均贴在原图右下角；画刷继承该底面的配套前景。
+        let icon = view.primitives[i - 1].rect;
+        let ring = &view.primitives[i + 1];
+        assert_eq!(
+            (dot.rect.width, dot.rect.height, dot.radius),
+            (10., 10., 5.)
+        );
+        assert_eq!(
+            (dot.rect.right(), dot.rect.bottom()),
+            (icon.right(), icon.bottom())
+        );
+        assert_eq!(ring.rect, dot.rect);
+        let Paint::Canvas(c) = &ring.paint else {
+            panic!("缺少未读点内环")
+        };
+        assert_eq!((c.width, c.height), (10., 10.));
+        let ink = Color {
+            surface: SurfaceId::Destructive,
+            ..Color::semantic(Role::Primary)
+        };
+        assert!(matches!(&*c.ops, [CanvasOp::Arc {
+            center: (5., 5.), radius: 4., sweep: 360., width: 2., color: CanvasBrush::Solid(color), ..
+        }] if *color == ink));
+        count += 1;
+    }
+    count
+}
+
 fn inbox_view(s: &ActivitySnapshot, logo: Option<u64>, unread: bool) -> Layout {
     assert_eq!(s.active, unread);
     assert_eq!(s.views.minimal, s.views.compact_leading);
     assert_eq!(s.views.minimal, s.views.compact_vertical);
     let folded = compact(&s.views, None);
     let view = expanded(&s.views);
-    assert_eq!(folded.primitives.len(), 1 + usize::from(unread));
+    assert_eq!(folded.primitives.len(), 1 + 2 * usize::from(unread));
+    assert_eq!(unread_dots(&folded), usize::from(unread));
     let icon = &folded.primitives[0];
     assert_eq!((icon.rect.width, icon.rect.height), (22., 22.));
     if let Some(hash) = logo {
@@ -115,13 +152,6 @@ fn inbox_view(s: &ActivitySnapshot, logo: Option<u64>, unread: bool) -> Layout {
                 .iter()
                 .any(|p| p.paint == icon.paint && (p.rect.width, p.rect.height) == (44., 44.))
         );
-    }
-    if unread {
-        let dot = &folded.primitives[1];
-        assert!(
-            matches!(dot.paint, Paint::Progress(p) if p.color == Some(Color::SEMANTIC_DESTRUCTIVE))
-        );
-        assert_eq!((dot.rect.width, dot.rect.height, dot.radius), (8., 8., 4.));
     }
     view
 }
@@ -189,8 +219,20 @@ fn blank_install_previews_and_custom_account_store_only_a_slot() {
     let f = Fixture::new();
     let dir = f.dir.join("plugins/mail");
     fs::create_dir(&dir).unwrap();
-    let bytes = fs::read("../../packages/mail-0.1.19.island").unwrap();
+    // 每个 ID 只有一份发行包。按最后一个连字符分隔版本，避免误选名称以 mail- 开头的插件。
+    let file = fs::read_dir("../../packages")
+        .unwrap()
+        .map(Result::unwrap)
+        .find(|f| {
+            matches!(
+                f.file_name().to_string_lossy().rsplit_once('-'),
+                Some(("mail", _))
+            )
+        })
+        .expect("缺少邮箱签名包");
+    let bytes = package::read_file(&file.path()).unwrap();
     let verified = package::verify_package(&bytes).unwrap();
+    assert_eq!(verified.release.id, "mail");
     package::extract(&bytes, &verified, &dir).unwrap();
     let source = fs::read_to_string(dir.join("init.lua")).unwrap();
     let (head, body) = source.split_once("]]").unwrap();
@@ -261,6 +303,14 @@ unread_only = false
 const MOCK: &str = r#"
 local native, ready, tick, pending, value, copied, fail = require "island.mail"
 local seen, sent, job_done, categories = {}, nil, false
+local after, expire_sent, attempts = island.after, nil, 0
+-- 手动推进页内回执，旧计时器必须在切页或重写前取消。
+island.after = function(ms, fn)
+    if ms ~= 2000 then return after(ms, fn) end
+    assert(not expire_sent)
+    expire_sent = fn
+    return { cancel = function() assert(expire_sent == fn); expire_sent = nil end }
+end
 local on = island.on
 island.on = function(name, fn)
     if name == "island.mail.ready" then ready = fn end
@@ -313,9 +363,10 @@ end
 native.send = function(opts, message)
     assert(opts.host == "smtp.qq.com" and opts.port == 465 and opts.tls == "tls")
     assert(opts.user == "test@qq.com" and opts.password == "test-only")
-    sent, job_done = message, false
+    sent, job_done, attempts = message, false, attempts + 1
     return { poll = function()
                  if not job_done then return end
+                 if job_done == "rejected" then return nil, job_done end
                  return true
              end, close = function() end }
 end
@@ -323,6 +374,16 @@ island.on("step", function(command)
     if command == "tick" then tick()
     elseif command == "push" then pushed = true; ready()
     elseif command == "mail-send" then job_done = true; ready()
+    elseif command == "mail-reject" then job_done = "rejected"; ready()
+    elseif command == "expire sent" then
+        local fn = assert(expire_sent)
+        expire_sent = nil
+        fn()
+    elseif command == "no sent timer" then assert(not expire_sent)
+    elseif command == "unsent" then assert(attempts == 0)
+    elseif command:match("^sent lines ") then
+        assert(command == "sent lines " .. attempts)
+        assert(sent.to == "reply@example.org" and sent.body == "第一行\n第二行 🌿")
     elseif command == "sent reply" then
         assert(sent.from == "test@qq.com" and sent.to == "reply@example.org"
             and sent.cc == "cc@example.org" and sent.bcc == "hidden@example.org")
@@ -534,6 +595,7 @@ fn reading_during_refresh_survives_collapse_and_reopen_or_reports_denial() {
     step(&host, "tick");
     let home = inbox_view(activity(&step(&host, "10 7")), qq, true);
     assert!(has_code(&home));
+    assert!(matches!(&button(&home, "open:a:7:10").paint, Paint::Button(b) if b.plain));
     step(&host, "tick");
     click(&host, &home, "open:a:7:10");
     let header = inbox_view(activity(&step(&host, "refreshing")), qq, false);
@@ -602,12 +664,7 @@ fn copy_and_recover_without_replaying_old_codes() {
     };
     let initial = inbox_view(activity(&silent("10 7")), Some(logo_hash("qq")), true);
     assert!(has_code(&initial));
-    assert!(
-        initial
-            .primitives
-            .iter()
-            .any(|p| matches!(p.paint, Paint::Progress(_)))
-    );
+    assert_eq!(unread_dots(&initial), 2);
     step(&host, "idle");
     // 收信未结束时又有推送，即使首份快照没变化，也要再收一次。
     step(&host, "push");
@@ -681,12 +738,7 @@ fn code_only_silences_ordinary_mail_and_keeps_reads_local_across_restarts() {
     let silent = |batch: &[HostCommand]| {
         assert!(!batch.iter().any(|cmd| matches!(cmd, HostCommand::Alert(_))));
         let view = inbox_view(activity(batch), Some(logo_hash("qq")), false);
-        assert!(
-            !view
-                .primitives
-                .iter()
-                .any(|p| matches!(p.paint, Paint::Progress(_)))
-        );
+        assert_eq!(unread_dots(&view), 0);
         view
     };
 
@@ -1195,6 +1247,14 @@ fn edit_island_editor(
     })));
 }
 
+// 文字有改动时，宿主在末次 Change 后先提交，再确认并结束编辑。
+fn commit_and_submit(host: &mut PluginHost, snapshot: &ActivitySnapshot, value: &str) {
+    for kind in [EditorEvent::Commit, EditorEvent::Submit, EditorEvent::Blur] {
+        assert!(editor_options(snapshot).listens(kind));
+        edit_island_editor(host, snapshot, value, kind);
+    }
+}
+
 fn feedback_title(commands: &[HostCommand], title: &str) -> bool {
     commands.iter().any(|cmd| match cmd {
         HostCommand::Alert(a) if &*a.channel == "feedback" => has(&expanded(&a.views), title),
@@ -1202,16 +1262,52 @@ fn feedback_title(commands: &[HostCommand], title: &str) -> bool {
     })
 }
 
+fn present(host: &PluginHost, mode: Presentation) {
+    assert!(host.send(
+        "mail",
+        PluginEvent::Presentation("inbox".into(), Some(mode))
+    ));
+}
+
+fn sent_page(commands: &[HostCommand]) -> Layout {
+    let views = &activity(commands).views;
+    let view = expanded(views);
+    assert!(has(&view, "邮件已发送"));
+    // Stage 先收起时可直接用同一快照；展开时同 Key 只保留在面板里。
+    assert!(has(&compact(views, None), "邮件已发送"));
+    assert!(!has(&compact(views, Some(&view)), "邮件已发送"));
+    assert!(!feedback_title(commands, "邮件已发送"));
+    view
+}
+
 fn sending_button(view: &Layout) -> &island_core::view::Button {
     view.primitives
         .iter()
         .find_map(|p| match &p.paint {
-            Paint::Button(button) if p.id == NodeId::Stable(Identity::Key("draft-send".into())) => {
+            Paint::Button(button) if button.accessible_name.as_deref() == Some("发送邮件") => {
                 Some(button)
             }
             _ => None,
         })
         .unwrap_or_else(|| panic!("缺少发送按钮"))
+}
+
+// 只从实际点击的那份快照取 Key，不能把旧画面的点击重定向到最新草稿。
+fn draft_action<'a>(view: &'a Layout, name: &str) -> &'a str {
+    view.buttons()
+        .find_map(|p| match (&p.id, &p.paint) {
+            (NodeId::Stable(Identity::Key(k)), Paint::Button(b))
+                if b.accessible_name.as_deref() == Some(name) =>
+            {
+                Some(k.0.as_ref())
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("缺少可用按钮：{name}"))
+}
+
+fn click_send(host: &PluginHost, view: &Layout) {
+    click(host, view, draft_action(view, "发送邮件"));
 }
 
 fn editor_field(snapshot: &ActivitySnapshot) -> String {
@@ -1267,13 +1363,16 @@ fn set_draft_field(
     value: &str,
     kind: EditorEvent,
 ) -> ActivitySnapshot {
-    let mut snap = select_draft_field(host, snapshot, field);
-    let changed = editor_text(&snap) != value;
+    let snap = select_draft_field(host, snapshot, field);
+    edit_island_editor(host, &snap, &editor_text(&snap), EditorEvent::Focus);
     edit_island_editor(host, &snap, value, kind);
-    if kind == EditorEvent::Commit && field != "body" && changed {
-        snap = activity(&step(host, "receipt")).clone();
+    if kind == EditorEvent::Commit {
+        edit_island_editor(host, &snap, value, EditorEvent::Blur);
     }
-    snap
+    let updated = activity(&step(host, "receipt")).clone();
+    assert_eq!(editor_text(&updated), value);
+    assert!(!editor_options(&updated).readonly);
+    updated
 }
 
 fn prepare_reply(
@@ -1300,6 +1399,7 @@ fn island_detail_opens_reply_and_forward_composers() {
         return;
     }
     let mut host = f.start();
+    present(&host, Presentation::Expanded);
     let qq = Some(logo_hash("qq"));
     assert!(!activity(&step(&host, " 7")).active);
     step(&host, "tick");
@@ -1322,8 +1422,8 @@ fn island_detail_opens_reply_and_forward_composers() {
     assert!(has(&reply_view, "回复邮件"), "{reply:?}");
     assert!(has(&reply_view, "编辑正文") && has(&reply_view, "Ctrl+Enter 发送"));
     assert!(has(&reply_view, "抄送") && has(&reply_view, "密送"));
-    let close = button(&reply_view, "draft-close").rect;
-    let send = button(&reply_view, "draft-send").rect;
+    let close = button(&reply_view, draft_action(&reply_view, "取消写信")).rect;
+    let send = button(&reply_view, draft_action(&reply_view, "发送邮件")).rect;
     let editor_rect = reply_view
         .primitives
         .iter()
@@ -1359,6 +1459,9 @@ fn island_detail_opens_reply_and_forward_composers() {
 
     // 从左栏进入主题，Esc 用宿主回传的入场文本撤销，不丢失已经输入的正文。
     edit_island_editor(&mut host, &reply, "未写完的回复", EditorEvent::Change);
+    assert!(
+        matches!(&button(&reply_view, "draft-label-subject").paint, Paint::Button(b) if b.plain)
+    );
     click(&host, &reply_view, "draft-label-subject");
     let subject = activity(&step(&host, "receipt")).clone();
     assert_eq!(editor_field(&subject), "subject");
@@ -1371,12 +1474,15 @@ fn island_detail_opens_reply_and_forward_composers() {
     assert_eq!(editor_text(&reverted), "回复: 登录");
     let resumed = select_draft_field(&mut host, &reverted, "body");
     assert_eq!(editor_text(&resumed), "未写完的回复");
+    // 返回同名字段也不能接收上一代文档的迟到提交。
+    edit_island_editor(&mut host, &reply, "过期正文", EditorEvent::Submit);
+    assert!(step(&host, "unsent").is_empty());
 
     // 清空收件人后发送保留草稿并提示，切回收件人字段继续编辑。
     let to_empty = set_draft_field(&mut host, &resumed, "to", "", EditorEvent::Commit);
     assert_eq!(editor_field(&to_empty), "to");
     assert_eq!(editor_text(&to_empty), "");
-    click(&host, &expanded(&to_empty.views), "draft-send");
+    click_send(&host, &expanded(&to_empty.views));
     let rejected = activity(&step(&host, "receipt")).clone();
     assert!(has(&expanded(&rejected.views), "请填写收件人"));
     assert!(has(&expanded(&rejected.views), "回复邮件"));
@@ -1392,7 +1498,7 @@ fn island_detail_opens_reply_and_forward_composers() {
     assert!(!has(&fixed_view, "请填写收件人"));
     assert!(has(&fixed_view, "reply@example.org"));
     assert!(has(&fixed_view, "Enter → 正文"));
-    edit_island_editor(&mut host, &fixed, "reply@example.org", EditorEvent::Submit);
+    commit_and_submit(&mut host, &fixed, "reply@example.org");
     let resumed = activity(&step(&host, "receipt")).clone();
     assert_eq!(editor_field(&resumed), "body");
     assert_eq!(editor_text(&resumed), "未写完的回复");
@@ -1400,7 +1506,7 @@ fn island_detail_opens_reply_and_forward_composers() {
     // 抄送、密送、主题和正文分别在对应字段提交后再发送。
     let edited = prepare_reply(&mut host, &resumed, EditorEvent::Commit);
     assert!(has(&expanded(&edited.views), "回复: 登录（答复）"));
-    click(&host, &expanded(&edited.views), "draft-send");
+    click_send(&host, &expanded(&edited.views));
     let sending = activity(&step(&host, "receipt")).clone();
     let sending_view = expanded(&sending.views);
     assert!(sending_button(&sending_view).loading);
@@ -1411,15 +1517,15 @@ fn island_detail_opens_reply_and_forward_composers() {
     );
     assert!(editor_options(&sending).readonly);
     let reply_done = step(&host, "mail-send");
-    assert!(feedback_title(&reply_done, "邮件已发送"));
-    let detail_view = expanded(&activity(&reply_done).views);
+    let detail_view = sent_page(&reply_done);
     assert!(!has(&detail_view, "回复邮件"));
     step(&host, "sent reply");
 
     // 转发保留原件头与正文并换成 Fwd: 主题，收件人留空等待填写。
     click(&host, &detail_view, "forward:a:7:10");
-    let forward = activity(&step(&host, "receipt")).clone();
+    let forward = activity(&step(&host, "no sent timer")).clone();
     let forward_view = expanded(&forward.views);
+    assert!(!has(&forward_view, "邮件已发送"));
     assert!(has(&forward_view, "转发邮件"), "{forward:?}");
     assert!(has(&forward_view, "收件人") && has(&forward_view, "未填写"));
     assert!(has(&forward_view, "Fwd: 登录"));
@@ -1437,7 +1543,7 @@ fn island_detail_opens_reply_and_forward_composers() {
         forward_text.ends_with("\n主题: 登录\n收件人: alias@qq.com\n\n验证码 012345"),
         "{forward_text}"
     );
-    click(&host, &expanded(&forward_body.views), "draft-send");
+    click_send(&host, &expanded(&forward_body.views));
     let rejected = activity(&step(&host, "receipt")).clone();
     assert!(has(&expanded(&rejected.views), "请填写收件人"));
     assert!(has(&expanded(&rejected.views), "转发邮件"));
@@ -1449,12 +1555,310 @@ fn island_detail_opens_reply_and_forward_composers() {
         "friend@example.org",
         EditorEvent::Commit,
     );
-    click(&host, &expanded(&filled.views), "draft-send");
+    click_send(&host, &expanded(&filled.views));
     let sending = activity(&step(&host, "receipt")).clone();
     assert!(sending_button(&expanded(&sending.views)).loading);
     let forward_done = step(&host, "mail-send");
-    assert!(feedback_title(&forward_done, "邮件已发送"));
+    button(&sent_page(&forward_done), "back");
     step(&host, "sent forward");
+    present(&host, Presentation::Compact);
+    let closed = step(&host, "receipt");
+    assert!(!has(&expanded(&activity(&closed).views), "邮件已发送"));
+    assert!(has(&compact(&activity(&closed).views, None), "邮件已发送"));
+    assert!(!feedback_title(&closed, "邮件已发送"));
+    let expired = step(&host, "expire sent");
+    inbox_view(activity(&expired), qq, false);
+    assert!(step(&host, "no sent timer").is_empty());
+    assert_eq!(host.unload("mail"), UnloadResult::Exited);
+}
+
+fn open_reply(host: &PluginHost) -> ActivitySnapshot {
+    present(host, Presentation::Expanded);
+    let list = expanded(&activity(&step(host, "10 7")).views);
+    click(host, &list, "open:a:7:10");
+    let detail = expanded(&activity(&step(host, "writing")).views);
+    click(host, &detail, "reply:a:7:10");
+    activity(&step(host, "unsent")).clone()
+}
+
+// 暂扣失焦快照。Lua 已保存新稿，重开的原生编辑框仍从上一帧取入场值和文档代次。
+fn commit_before_reopen(host: &mut PluginHost, draft: &ActivitySnapshot, latest: &str) -> String {
+    let entry = editor_text(draft);
+    edit_island_editor(host, draft, &entry, EditorEvent::Focus);
+    for kind in [EditorEvent::Change, EditorEvent::Commit, EditorEvent::Blur] {
+        edit_island_editor(host, draft, latest, kind);
+    }
+    assert_eq!(editor_text(activity(&step(host, "unsent"))), latest);
+    entry
+}
+
+fn confirm_reviewed_lines(host: &mut PluginHost, review: &ActivitySnapshot) {
+    let checked = editor_text(review);
+    assert_eq!(checked, "第一行\n第二行 🌿");
+    assert!(!editor_options(review).readonly);
+    for kind in [EditorEvent::Focus, EditorEvent::Submit, EditorEvent::Blur] {
+        edit_island_editor(host, review, &checked, kind);
+    }
+    let pending = step(host, "sent lines 1");
+    assert!(editor_options(activity(&pending)).readonly);
+    assert!(sending_button(&expanded(&activity(&pending).views)).loading);
+}
+
+#[test]
+fn island_reply_blocks_stale_submit_until_review() {
+    let f = files(ACCOUNT, MOCK);
+    if !appdata::isolated(&f.dir).unwrap() {
+        return;
+    }
+    // 队列拥挤时宿主可舍弃 Focus，直接确认仍须核对正文。
+    for (old, focus) in [("", true), ("上一版正文", true), ("上一版正文", false)] {
+        let mut host = f.start();
+        let mut draft = open_reply(&host);
+        if !old.is_empty() {
+            draft = set_draft_field(&mut host, &draft, "body", old, EditorEvent::Commit);
+        }
+        let latest = "第一行\n第二行 🌿";
+        let entry = commit_before_reopen(&mut host, &draft, latest);
+        if focus {
+            edit_island_editor(&mut host, &draft, &entry, EditorEvent::Focus);
+        }
+        for kind in [EditorEvent::Submit, EditorEvent::Blur] {
+            edit_island_editor(&mut host, &draft, &entry, kind);
+        }
+        let review = activity(&step(&host, "unsent")).clone();
+        assert!(has(&expanded(&review.views), "正文已更新，请核对"));
+        edit_island_editor(&mut host, &draft, &entry, EditorEvent::Submit);
+        assert!(step(&host, "unsent").is_empty());
+        confirm_reviewed_lines(&mut host, &review);
+        assert_eq!(host.unload("mail"), UnloadResult::Exited);
+    }
+}
+
+#[test]
+fn island_reply_blocks_stale_recipient_edits_and_send_clicks() {
+    use EditorEvent::{Blur, Cancel, Change, Commit, Focus};
+
+    let f = files(ACCOUNT, MOCK);
+    if !appdata::isolated(&f.dir).unwrap() {
+        return;
+    }
+    for (end, focused) in [
+        (Commit, true),
+        (Cancel, true),
+        (Cancel, false),
+        (Blur, false),
+    ] {
+        let mut host = f.start();
+        let reply = open_reply(&host);
+        let body = set_draft_field(&mut host, &reply, "body", "第一行\n第二行 🌿", Commit);
+        let to = set_draft_field(&mut host, &body, "to", "old@example.org", Commit);
+        let entry = commit_before_reopen(&mut host, &to, "reply@example.org");
+        // Esc 恢复入场值；未改就点发送且 Focus 丢失时，只会收到 Blur。
+        let changed = "wrong@example.org";
+        let value = if end == Commit { changed } else { &entry };
+        if focused {
+            edit_island_editor(&mut host, &to, &entry, Focus);
+        }
+        if end != Blur {
+            edit_island_editor(&mut host, &to, changed, Change);
+            edit_island_editor(&mut host, &to, value, end);
+        }
+        edit_island_editor(&mut host, &to, value, Blur);
+        // 旧画面上的连按也不能代发新稿。
+        click_send(&host, &expanded(&to.views));
+        click_send(&host, &expanded(&to.views));
+        let review = activity(&step(&host, "unsent")).clone();
+        assert!(has(&expanded(&review.views), "收件人已更新，请核对"));
+        assert_eq!(editor_field(&review), "to");
+        assert_eq!(editor_text(&review), "reply@example.org");
+        let body = select_draft_field(&mut host, &review, "body");
+        confirm_reviewed_lines(&mut host, &body);
+        assert_eq!(host.unload("mail"), UnloadResult::Exited);
+    }
+}
+
+#[test]
+fn island_reply_blocks_stale_clicks_before_focus_across_fields_and_drafts() {
+    use EditorEvent::{Change, Commit, Focus};
+
+    let f = files(ACCOUNT, MOCK);
+    if !appdata::isolated(&f.dir).unwrap() {
+        return;
+    }
+    let mut host = f.start();
+    let draft = open_reply(&host);
+    let old = expanded(&draft.views);
+    let latest = "第一行\n第二行 🌿";
+    commit_before_reopen(&mut host, &draft, latest);
+    // 重开后还没自动聚焦就点了之前的空稿，不能代发已提交的新正文。
+    click_send(&host, &old);
+    assert!(step(&host, "unsent").is_empty());
+
+    let to = set_draft_field(&mut host, &draft, "to", "old@example.org", Commit);
+    let address = "reply@example.org";
+    edit_island_editor(&mut host, &to, "old@example.org", Focus);
+    edit_island_editor(&mut host, &to, address, Change);
+    let synced = activity(&step(&host, "unsent")).clone();
+    commit_and_submit(&mut host, &synced, address);
+    let body = activity(&step(&host, "unsent")).clone();
+    assert_eq!(editor_field(&body), "body");
+    assert_eq!(editor_text(&body), latest);
+    // 地址已同步，但 Enter 切换字段的快照仍在路上。旧代的更正和点击必须一起失效。
+    edit_island_editor(&mut host, &synced, address, Focus);
+    edit_island_editor(&mut host, &synced, "wrong@example.org", Change);
+    edit_island_editor(&mut host, &synced, "wrong@example.org", Commit);
+    click_send(&host, &expanded(&synced.views));
+    assert!(step(&host, "unsent").is_empty());
+
+    let previous = expanded(&body.views);
+    let close = draft_action(&previous, "取消写信");
+    click(&host, &previous, close);
+    let detail = expanded(&activity(&step(&host, "unsent")).views);
+    click(&host, &detail, "reply:a:7:10");
+    let fresh = activity(&step(&host, "unsent")).clone();
+    assert_eq!(editor_text(&fresh), "");
+    click_send(&host, &old);
+    click_send(&host, &previous);
+    click(&host, &previous, close);
+    assert!(step(&host, "unsent").is_empty());
+    edit_island_editor(&mut host, &fresh, "", Focus);
+    edit_island_editor(&mut host, &fresh, latest, Change);
+    commit_and_submit(&mut host, &fresh, latest);
+    assert!(editor_options(activity(&step(&host, "sent lines 1"))).readonly);
+    assert_eq!(host.unload("mail"), UnloadResult::Exited);
+}
+
+#[test]
+fn island_reply_keeps_both_versions_when_focus_is_missing() {
+    use EditorEvent::{Blur, Change, Commit, Submit};
+
+    let f = files(ACCOUNT, MOCK);
+    if !appdata::isolated(&f.dir).unwrap() {
+        return;
+    }
+    let lines = "第一行\n第二行 🌿";
+    for (field, saved, incoming, keep_new) in [
+        ("body", lines, "上一版正文加写", false),
+        ("body", "之前保存的正文", lines, true),
+        ("to", "reply@example.org", "wrong@example.org", false),
+        ("to", "previous@example.org", "reply@example.org", true),
+    ] {
+        let mut host = f.start();
+        let mut draft = open_reply(&host);
+        if field == "to" {
+            draft = set_draft_field(&mut host, &draft, "body", lines, Commit);
+            draft = set_draft_field(&mut host, &draft, "to", "old@example.org", Commit);
+        }
+        commit_before_reopen(&mut host, &draft, saved);
+        // 无 Focus 时无法从最终文本反推入场版本。要收完后续输入并保留原稿，不能直接发送。
+        if !keep_new {
+            edit_island_editor(&mut host, &draft, "未写完", Change);
+            let typing = activity(&step(&host, "unsent")).clone();
+            assert!(!editor_options(&typing).readonly);
+            assert_eq!(editor_text(&typing), "未写完");
+            assert!(expanded(&typing.views).buttons().next().is_none());
+            edit_island_editor(&mut host, &draft, incoming, Change);
+        }
+        for kind in [Commit, Submit, Blur] {
+            edit_island_editor(&mut host, &draft, incoming, kind);
+        }
+        click_send(&host, &expanded(&draft.views));
+        let candidate = activity(&step(&host, "unsent")).clone();
+        let view = expanded(&candidate.views);
+        assert!(has(&view, "请核对后再发送"));
+        assert!(editor_options(&candidate).readonly);
+        assert_eq!(editor_text(&candidate), incoming);
+        assert_eq!(view.buttons().count(), 2);
+        click(&host, &view, draft_action(&view, "查看原稿"));
+        let original = activity(&step(&host, "unsent")).clone();
+        assert!(editor_options(&original).readonly);
+        assert_eq!(editor_text(&original), saved);
+        click(&host, &view, draft_action(&view, "保留新输入"));
+        edit_island_editor(&mut host, &candidate, incoming, Submit);
+        assert!(step(&host, "unsent").is_empty());
+        let original = expanded(&original.views);
+        if keep_new {
+            click(&host, &original, draft_action(&original, "查看新输入"));
+            let back = activity(&step(&host, "unsent")).clone();
+            assert_eq!(editor_text(&back), incoming);
+            let view = expanded(&back.views);
+            click(&host, &view, draft_action(&view, "保留新输入"));
+        } else {
+            click(&host, &original, draft_action(&original, "保留原稿"));
+        }
+        let resolved = activity(&step(&host, "unsent")).clone();
+        assert!(!editor_options(&resolved).readonly);
+        assert_eq!(
+            editor_text(&resolved),
+            if keep_new { incoming } else { saved }
+        );
+        click_send(&host, &expanded(&resolved.views));
+        assert!(editor_options(activity(&step(&host, "sent lines 1"))).readonly);
+        assert_eq!(host.unload("mail"), UnloadResult::Exited);
+    }
+}
+
+#[test]
+fn island_reply_reopens_committed_lines_and_retries_without_losing_text() {
+    let f = files(ACCOUNT, MOCK);
+    if !appdata::isolated(&f.dir).unwrap() {
+        return;
+    }
+    let mut host = f.start();
+    let draft = open_reply(&host);
+    let text = "第一行\n第二行 🌿";
+    edit_island_editor(&mut host, &draft, "", EditorEvent::Focus);
+    let mut previous = expanded(&draft.views);
+    for line in ["第一行", text] {
+        edit_island_editor(&mut host, &draft, line, EditorEvent::Change);
+        let changed = activity(&step(&host, "unsent")).clone();
+        assert_eq!(editor_text(&changed), line);
+        let view = expanded(&changed.views);
+        assert_ne!(
+            draft_action(&view, "发送邮件"),
+            draft_action(&previous, "发送邮件")
+        );
+        click_send(&host, &previous);
+        assert!(step(&host, "unsent").is_empty());
+        previous = view;
+    }
+    // 同值 Commit 必须独立更新快照；重开后直接用宿主的入场值确认。
+    edit_island_editor(&mut host, &draft, text, EditorEvent::Commit);
+    let saved = activity(&step(&host, "unsent")).clone();
+    assert_eq!(
+        draft_action(&previous, "发送邮件"),
+        draft_action(&expanded(&saved.views), "发送邮件")
+    );
+    edit_island_editor(&mut host, &saved, text, EditorEvent::Blur);
+    present(&host, Presentation::Compact);
+    assert!(step(&host, "unsent").is_empty());
+    present(&host, Presentation::Expanded);
+    assert!(step(&host, "unsent").is_empty());
+    let reopened = editor_text(&saved);
+    assert_eq!(reopened, text);
+    edit_island_editor(&mut host, &saved, &reopened, EditorEvent::Submit);
+    let pending = activity(&step(&host, "sent lines 1")).clone();
+    assert!(editor_options(&pending).readonly);
+    edit_island_editor(&mut host, &pending, "重复确认", EditorEvent::Submit);
+    assert!(step(&host, "sent lines 1").is_empty());
+    let failed = step(&host, "mail-reject");
+    assert!(!feedback_title(&failed, "邮件已发送"));
+    assert_eq!(editor_text(activity(&failed)), text);
+    let retry = expanded(&activity(&failed).views);
+    assert!(has(&retry, "邮件被服务器拒收") && !has(&retry, "邮件已发送"));
+    // 拒收先于松手抵达时，旧按钮和旧编辑框的确认均不得重试。
+    click_send(&host, &previous);
+    click(&host, &previous, draft_action(&previous, "取消写信"));
+    edit_island_editor(&mut host, &saved, text, EditorEvent::Submit);
+    edit_island_editor(&mut host, &pending, text, EditorEvent::Submit);
+    assert!(step(&host, "sent lines 1").is_empty());
+    click_send(&host, &retry);
+    let sending = expanded(&activity(&step(&host, "sent lines 2")).views);
+    assert!(sending_button(&sending).loading && !has(&sending, "拒收"));
+    let sent = sent_page(&step(&host, "mail-send"));
+    click(&host, &sent, "back");
+    let home = expanded(&activity(&step(&host, "no sent timer")).views);
+    assert!(!has(&home, "邮件已发送"));
     assert_eq!(host.unload("mail"), UnloadResult::Exited);
 }
 
@@ -1465,6 +1869,7 @@ fn island_reply_sends_on_first_click_with_commit_then_button() {
         return;
     }
     let mut host = f.start();
+    present(&host, Presentation::Expanded);
     let qq = Some(logo_hash("qq"));
     assert!(!activity(&step(&host, " 7")).active);
     step(&host, "tick");
@@ -1476,20 +1881,25 @@ fn island_reply_sends_on_first_click_with_commit_then_button() {
     let header = inbox_view(activity(&opened), qq, false);
     click(&host, &header, "reply:a:7:10");
     let reply = activity(&step(&host, "receipt")).clone();
-    let body = prepare_reply(&mut host, &reply, EditorEvent::Commit);
-    // 真实宿主点击插件按钮时先结束编辑并发送 Commit，再派发按钮 Click。
-    click(&host, &expanded(&body.views), "draft-send");
+    let body = prepare_reply(&mut host, &reply, EditorEvent::Change);
+    // 末次 Change 已呈现。按下后收到同值 Commit 和 Blur，松手仍只需一次点击。
+    edit_island_editor(&mut host, &body, "收到，谢谢！", EditorEvent::Commit);
+    edit_island_editor(&mut host, &body, "收到，谢谢！", EditorEvent::Blur);
+    click_send(&host, &expanded(&body.views));
     let sending = step(&host, "receipt");
     let sending = activity(&sending).clone();
     assert!(sending_button(&expanded(&sending.views)).loading);
+    present(&host, Presentation::Compact);
     let done = step(&host, "mail-send");
     assert!(feedback_title(&done, "邮件已发送"));
+    assert!(!has(&expanded(&activity(&done).views), "邮件已发送"));
+    step(&host, "no sent timer");
     step(&host, "sent reply");
     assert_eq!(host.unload("mail"), UnloadResult::Exited);
 }
 
 #[test]
-fn island_reply_clears_validation_and_sends_in_one_click_batch() {
+fn island_reply_clears_validation_but_rejects_a_stale_click_in_the_same_batch() {
     let f = files(ACCOUNT, MOCK);
     if !appdata::isolated(&f.dir).unwrap() {
         return;
@@ -1508,22 +1918,30 @@ fn island_reply_clears_validation_and_sends_in_one_click_batch() {
     let reply = activity(&step(&host, "receipt")).clone();
     let body = prepare_reply(&mut host, &reply, EditorEvent::Commit);
     let to_empty = set_draft_field(&mut host, &body, "to", "", EditorEvent::Commit);
-    click(&host, &expanded(&to_empty.views), "draft-send");
+    click_send(&host, &expanded(&to_empty.views));
     let rejected = activity(&step(&host, "receipt")).clone();
-    // 同一批事件：末次输入 Change（清错误并发布）、失焦 Commit、按钮 Click。
+    assert!(has(&expanded(&rejected.views), "请填写收件人"));
+    // 本地校验也已用掉这次尝试，旧按钮不能重试，旧编辑框不能修正下一版。
+    click_send(&host, &expanded(&to_empty.views));
     edit_island_editor(
         &mut host,
-        &rejected,
-        "reply@example.org",
-        EditorEvent::Change,
-    );
-    edit_island_editor(
-        &mut host,
-        &rejected,
-        "reply@example.org",
+        &to_empty,
+        "wrong@example.org",
         EditorEvent::Commit,
     );
-    click(&host, &expanded(&rejected.views), "draft-send");
+    assert!(step(&host, "unsent").is_empty());
+    // 末次输入与点击同批，和失焦后重开点旧按钮完全同序。旧地址画面无权发送新地址。
+    edit_island_editor(&mut host, &rejected, "", EditorEvent::Focus);
+    for kind in [EditorEvent::Change, EditorEvent::Commit, EditorEvent::Blur] {
+        edit_island_editor(&mut host, &rejected, "reply@example.org", kind);
+    }
+    click_send(&host, &expanded(&rejected.views));
+    let updated = activity(&step(&host, "unsent")).clone();
+    assert_eq!(editor_text(&updated), "reply@example.org");
+    let view = expanded(&updated.views);
+    assert!(!has(&view, "请填写收件人"));
+    assert!(has(&view, "已更新，核对后发送"));
+    click_send(&host, &view);
     let sending = step(&host, "receipt");
     let sending = activity(&sending).clone();
     assert!(sending_button(&expanded(&sending.views)).loading);
@@ -1553,7 +1971,7 @@ fn island_reply_commit_clears_validation_and_sends_once() {
     let reply = activity(&step(&host, "receipt")).clone();
     let body = prepare_reply(&mut host, &reply, EditorEvent::Commit);
     let to_empty = set_draft_field(&mut host, &body, "to", "", EditorEvent::Commit);
-    click(&host, &expanded(&to_empty.views), "draft-send");
+    click_send(&host, &expanded(&to_empty.views));
     let rejected = activity(&step(&host, "receipt")).clone();
     assert!(has(&expanded(&rejected.views), "请填写收件人"));
     // 失焦提交本身就带着最新收件人，必须同步草稿并清掉上一条校验提示。
@@ -1566,7 +1984,7 @@ fn island_reply_commit_clears_validation_and_sends_once() {
     let synced = activity(&step(&host, "receipt")).clone();
     assert!(!has(&expanded(&synced.views), "请填写收件人"));
     assert_eq!(editor_text(&synced), "reply@example.org");
-    click(&host, &expanded(&synced.views), "draft-send");
+    click_send(&host, &expanded(&synced.views));
     let sending = activity(&step(&host, "receipt")).clone();
     assert!(sending_button(&expanded(&sending.views)).loading);
     let done = step(&host, "mail-send");
@@ -1612,7 +2030,7 @@ fn island_new_mail_first_body_line_with_colon_is_sent() {
         "正文第一行：你好",
         EditorEvent::Commit,
     );
-    click(&host, &expanded(&body.views), "draft-send");
+    click_send(&host, &expanded(&body.views));
     let sending = activity(&step(&host, "receipt")).clone();
     assert!(sending_button(&expanded(&sending.views)).loading);
     let done = step(&host, "mail-send");
@@ -1628,6 +2046,7 @@ fn island_new_mail_sends_from_the_activity() {
         return;
     }
     let mut host = f.start();
+    present(&host, Presentation::Expanded);
     let qq = Some(logo_hash("qq"));
     assert!(!activity(&step(&host, " 7")).active);
     step(&host, "tick");
@@ -1650,14 +2069,18 @@ fn island_new_mail_sends_from_the_activity() {
     assert!(editor_options(&opened).selection.is_none());
 
     // 未填写收件人时发送保持草稿并切到收件人字段；取消按钮关闭草稿回到列表。
-    click(&host, &opened_view, "draft-send");
+    click_send(&host, &opened_view);
     let rejected = step(&host, "receipt");
     let rejected = activity(&rejected).clone();
     assert!(has(&expanded(&rejected.views), "请填写收件人"));
     assert_eq!(editor_field(&rejected), "to");
     assert_eq!(editor_text(&rejected), "");
     let rejected_view = expanded(&rejected.views);
-    click(&host, &rejected_view, "draft-close");
+    click(
+        &host,
+        &rejected_view,
+        draft_action(&rejected_view, "取消写信"),
+    );
     let closed = step(&host, "receipt");
     assert!(!has(&expanded(&activity(&closed).views), "写邮件"));
     click(&host, &expanded(&activity(&closed).views), "compose");
@@ -1667,25 +2090,40 @@ fn island_new_mail_sends_from_the_activity() {
     edit_island_editor(&mut host, &reopened, "you@example.org", EditorEvent::Change);
     let typed = activity(&step(&host, "receipt")).clone();
     assert!(has(&expanded(&typed.views), "you@example.org"));
-    edit_island_editor(&mut host, &typed, "you@example.org", EditorEvent::Submit);
+    commit_and_submit(&mut host, &typed, "you@example.org");
     let subject = activity(&step(&host, "receipt")).clone();
     assert_eq!(editor_field(&subject), "subject");
-    edit_island_editor(&mut host, &subject, "测试主题", EditorEvent::Submit);
+    assert!(has(&expanded(&subject.views), "点下方编辑主题"));
+    edit_island_editor(&mut host, &subject, "", EditorEvent::Focus);
+    let subject = activity(&step(&host, "receipt")).clone();
+    assert!(!has(&expanded(&subject.views), "点下方"));
+    edit_island_editor(&mut host, &subject, "测试主题", EditorEvent::Change);
+    commit_and_submit(&mut host, &subject, "测试主题");
     let body = activity(&step(&host, "receipt")).clone();
     assert_eq!(editor_field(&body), "body");
+    assert!(has(&expanded(&body.views), "点下方编辑正文"));
     assert!(!editor_options(&body).submit_on_enter);
     let cc = select_draft_field(&mut host, &body, "cc");
-    edit_island_editor(&mut host, &cc, "copy@example.org", EditorEvent::Submit);
+    edit_island_editor(&mut host, &cc, "copy@example.org", EditorEvent::Change);
+    commit_and_submit(&mut host, &cc, "copy@example.org");
     let body = activity(&step(&host, "receipt")).clone();
     assert_eq!(editor_field(&body), "body");
-    edit_island_editor(&mut host, &body, "正文", EditorEvent::Submit);
+    // Ctrl+Enter 的整批通知必须命中同一文档，提交刷新不能吞掉确认。
+    assert!(editor_options(&body).listens(EditorEvent::Change));
+    edit_island_editor(&mut host, &body, "正文", EditorEvent::Change);
+    commit_and_submit(&mut host, &body, "正文");
     let sending = step(&host, "receipt");
     let sending = activity(&sending).clone();
     assert!(sending_button(&expanded(&sending.views)).loading);
     assert!(editor_options(&sending).readonly);
     let done = step(&host, "mail-send");
-    assert!(feedback_title(&done, "邮件已发送"));
-    assert!(!has(&expanded(&activity(&done).views), "写邮件"));
+    let home = sent_page(&done);
+    button(&home, "compose");
+    assert!(!has(&home, "写邮件"));
     step(&host, "sent new");
+    // 同页的收信结果先更新，回执到期后应露出最新状态。
+    sent_page(&step(&host, "timeout"));
+    let restored = expanded(&activity(&step(&host, "expire sent")).views);
+    assert!(!has(&restored, "邮件已发送") && has(&restored, "连接超时"));
     assert_eq!(host.unload("mail"), UnloadResult::Exited);
 }

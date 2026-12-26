@@ -3,10 +3,10 @@
 @id          qq
 @name        QQ 消息
 @description 分别设置好友、群、频道、新邮件和运营提醒，调节提醒时长，点企鹅查看积压通知。支持诊断和修复 Windows 通知通道
-@version     0.2.8
+@version     0.2.10
 @author      NodeLane
 @api         1
-@min_host    0.4.2
+@min_host    0.4.15
 @icon        qq.store/icon.png
 @tags        消息 QQ
 ==/IslandPlugin==
@@ -213,7 +213,7 @@ local function classify(item)
 end
 
 -- 只识别 QQ 附在标题或正文开头的标记，普通聊天里提到「@我」不计入。
-local prefix, blue = "^%[有人@我%]%s*", "#73CBFF"
+local prefix, blue = "^%[有人@我%]%s*", ui.color.adaptive("#73CBFF")
 local function notification(item, channel)
   local texts = item.texts
   local title = texts[1] or ""
@@ -267,7 +267,7 @@ local function entry(row)
     content = ui.button(content, function()
       -- Windows 接受原通知动作后才移出积压，失败时保留供重试。
       if row.activate() then ignore() end
-    end, { key = "open:" .. row.id, accessible_name = "打开 " .. name, frame = { w = "fill", h = 44 } })
+    end, { key = "open:" .. row.id, style = "plain", accessible_name = "打开 " .. name, frame = { w = "fill", h = 44 } })
   end
   return ui.hstack { frame = { w = "fill", h = 44 }, spacing = 8, content,
     ui.button(ui.symbol("Dismiss", { size = 14, color = p.color.secondary }), ignore,
@@ -276,7 +276,13 @@ end
 
 -- 各种停靠方向共用企鹅和红点；展开时按同一 Key 迁入卡片。
 local badge = ui.zstack { key = "source", align = "end", frame = { w = "fit" }, qq.small,
-  ui.progress(1, { color = p.color.destructive, frame = { w = 8, h = 8 } }) }
+  -- 用底面的配套前景描内环，隔开企鹅原图和直径 6 DIP 的实心圆。
+  ui.zstack { surface = "destructive", frame = { w = 10, h = 10 },
+    ui.canvas(10, 10, function(g)
+      g:arc(5, 5, 4, 0, 360, { width = 2, color = ui.color.text.primary })
+    end),
+  },
+}
 local function inbox_view(s)
   -- 分页器最多八页，汇总仍包括尚未补位的消息。
   local count, mentions, pages = #s.rows, 0, { key = "pages" }

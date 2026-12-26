@@ -1,7 +1,9 @@
 local ui,p,model=island.ui,require "island.presentation",require "fx_model"
 local segments=require "fx_segments"
-local M={color="#62D9FF"}
-local cyan,mint,amber,gray,light,red=M.color,"#72EABC","#FFD082","#A7B3C2","#E4EBF2","#FF8997"
+local C=ui.color
+local running_seed,paused_seed="#62D9FF","#FFD082"
+local cyan,amber=C.adaptive(running_seed),C.adaptive(paused_seed)
+local M={color=cyan}
 local function icon(size)
   return ui.image("fluxdown.store/icon.png",{size=size,corner=0,fit="contain",key="fluxdown-icon"})
 end
@@ -11,7 +13,7 @@ local function text(v,style,color,opts)
   return ui.text(v,opts)
 end
 local function action(title,id,width,fn,color,disabled,name,height)
-  return ui.button(text(title,"label",disabled and gray or color or light),fn,
+  return ui.button(text(title,"label",color),fn,
     {key=id,accessible_name=name or title,accent=color,disabled=disabled or false,
     shrink=false,frame={w=width,h=height or 32}})
 end
@@ -34,7 +36,7 @@ local function rate(r)
   return r.speed and model.size(r.speed).."/s" or "测速中"
 end
 local function name(r)
-  return text(r.name,"subtitle",light,{key="file:"..r.id,frame={w="fill"},
+  return text(r.name,"subtitle",C.text.primary,{key="file:"..r.id,frame={w="fill"},
     truncate="middle",scroll={mode="bounce",speed=28,delay_ms=1300}})
 end
 local function control(r,s,cb,big)
@@ -42,22 +44,24 @@ local function control(r,s,cb,big)
   local pending=s.busy[r.id]
   local label=pending and "处理中" or paused and "继续" or "暂停"
   local key=(paused and "go:" or "hold:")..r.id..":"..r.created
-  return action(label,key,big and 92 or 68,function() cb.control(r) end,paused and mint or cyan,
+  return action(label,key,big and 92 or 68,function() cb.control(r) end,paused and C.positive or cyan,
     pending or s.unavailable,label.." "..r.name,big and 43 or 35)
 end
 local function progress(r,h)
   if r.parts and (#r.parts>1 or r.parts[1].lo>0) then
-    return segments.bar(ui,r,h>5 and 432 or 352,h>5 and 10 or 6,tint(r))
+    local seed=r.status==2 and paused_seed or running_seed
+    -- 系列色按所在底面校正，轨道也要随底面变化，保证活动细线可见。
+    return segments.bar(ui,r,h>5 and 432 or 352,h>5 and 10 or 6,seed,C.divider)
   end
   return ui.progress(fraction(r),{key="bar:"..r.id,frame={w="fill",h=h},color=tint(r),
-    indeterminate=r.total<=0 and r.status~=2,track="#343B45"})
+    indeterminate=r.total<=0 and r.status~=2})
 end
 local function single(s,cb)
   local r=s.rows[1]
   local pct=model.percent(r,true)
   local function metric(label,value,key)
     return ui.vstack{spacing=5,frame={w="fill"},align="start",
-      text(label,"label",gray),text(value,"metric",light,{key=key,transition="none",frame={w="fill"}})}
+      text(label,"label",C.text.secondary),text(value,"metric",nil,{key=key,transition="none",frame={w="fill"}})}
   end
   local status=s.unavailable and "进度暂不可用" or r.label
   local count=r.parts and #r.parts>1 and ("   ·   "..#r.parts.." 段") or ""
@@ -65,8 +69,8 @@ local function single(s,cb)
   return {size="xl",leading=ring(s,46),trailing=open(cb),
     center=ui.vstack{spacing=6,frame={w="fill"},align="start",name(r),sub},
     bottom=ui.vstack{spacing=14,frame={w="fill"},
-      ui.hstack{spacing=8,frame={w="fill"},text("已下载","label",gray),ui.spacer(),
-        text(bytes(r),"metric",light,{key="size:"..r.id,transition="none"})},
+      ui.hstack{spacing=8,frame={w="fill"},text("已下载","label",C.text.secondary),ui.spacer(),
+        text(bytes(r),"metric",nil,{key="size:"..r.id,transition="none"})},
       progress(r,7),
       ui.hstack{frame={w="fill"},spacing=14,
         metric("下载速度",rate(r),"speed:"..r.id),
@@ -83,8 +87,8 @@ local function taskrow(r,s,cb)
         text(pct or "—","metric",tint(r),{shrink=false,key="pct:"..r.id,transition="none"})},
       progress(r,4),
       ui.hstack{spacing=6,frame={w="fill"},
-        text(bytes(r),"caption",gray,{frame={w="fill"},key="size:"..r.id,transition="none"}),
-        text(right,"caption",r.status==2 and amber or light,{key="rate:"..r.id,transition="none",shrink=false})}},
+        text(bytes(r),"caption",C.text.secondary,{frame={w="fill"},key="size:"..r.id,transition="none"}),
+        text(right,"caption",r.status==2 and amber or C.text.primary,{key="rate:"..r.id,transition="none",shrink=false})}},
     control(r,s,cb,false)}
 end
 local function multiple(s,cb)
@@ -121,14 +125,14 @@ function M.activity(s,cb)
   return {active=n>0 and (s.show_paused or s.running+s.queued>0),
     compact={
       leading=ui.hstack{spacing=6,frame={w="fit"},indicator,
-        text(label,"metric",light,{key="total",transition="numeric"}),
+        text(label,"metric",nil,{key="total",transition="numeric"}),
         speed and text(model.size(s.speed).."/s","caption",cyan,{key="sum",transition="none"}) or nil},
       vertical=indicator
     },minimal=indicator,expanded=expanded(s,cb)}
 end
 function M.notice(list,ok,names)
   local r=list[1]
-  local color=ok and mint or red
+  local color=ok and C.positive or C.destructive
   local title=ok and "下载完成" or "下载失败"
   if #list>1 then title=#list.." 个任务"..title end
   local desc=names and #list==1 and r.name or "FluxDown · 点击查看"
@@ -137,11 +141,11 @@ function M.notice(list,ok,names)
     expanded={size="s",leading=icon(44),
       center=ui.vstack{spacing=4,frame={w="fill"},align="start",
         text(title,"title",color),
-        text(desc,"subtitle",light,{frame={w="fill"},truncate="middle"})},
+        text(desc,"subtitle",C.text.primary,{frame={w="fill"},truncate="middle"})},
       trailing=ui.symbol(glyph,{color=color,size=23})}}
 end
 function M.failure(note)
-  return {compact={leading=icon(22),trailing=text("操作未完成","label",red)},
+  return {compact={leading=icon(22),trailing=text("操作未完成","label",C.destructive)},
     expanded={size="s",leading=icon(44),center=p.titles("FluxDown · 操作未完成",note)}}
 end
 return M

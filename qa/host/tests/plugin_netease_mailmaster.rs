@@ -10,7 +10,11 @@ mod preview;
 mod support;
 
 use inbox::{button, click, expanded};
-use island_core::{activity::HostCommand, layout::Layout};
+use island_core::{
+    activity::HostCommand,
+    layout::{Layout, Paint},
+    theme::palette::SurfaceId,
+};
 use island_script::{PluginHost, UnloadResult};
 use std::{fs, path::Path};
 use support::{Fixture, next};
@@ -66,8 +70,16 @@ fn preview_page_select_and_recheck_before_marking() -> Result<(), Box<dyn std::e
     assert!(format!("{:?}", prefs::page(&session)).contains("fixture@163.com"));
     drop(session);
     click(&host, &first, "next:1");
-    click(&host, &inbox(&host), "read:1:4");
+    let page = inbox(&host);
+    assert!(matches!(&button(&page, "read:1:4").paint, Paint::Button(b) if b.plain));
+    click(&host, &page, "read:1:4");
     let detail = inbox(&host);
+    assert!(
+        detail
+            .primitives
+            .iter()
+            .any(|p| matches!(p.paint, Paint::Surface(c) if c.surface == SurfaceId::Neutral))
+    );
     button(&detail, "reply:1:4");
     click(&host, &detail, "list");
     click(&host, &inbox(&host), "seen:1:4");

@@ -3,9 +3,10 @@
 @id          privacy
 @name        隐私指示
 @description 麦克风与摄像头实时占用隐私指示
-@version     0.1.3
+@version     0.1.4
 @author      NodeLane
 @api         1
+@min_host    0.4.15
 @icon        privacy.store/icon.png
 ==/IslandPlugin==
 
@@ -106,8 +107,8 @@ local function qword(key, field)
   end
 end
 
-local camera = { capability = "webcam", symbol = "Video", accent = p.color.destructive, label = "摄像头", status = "拍摄中" }
-local microphone = { capability = "microphone", symbol = "Mic", accent = p.color.warning, label = "麦克风", status = "收音中" }
+local camera = { capability = "webcam", symbol = "Video", accent = ui.color.destructive, label = "摄像头", status = "拍摄中" }
+local microphone = { capability = "microphone", symbol = "Mic", accent = ui.color.warning, label = "麦克风", status = "收音中" }
 
 local function app_name(name, desktop)
   if desktop then
@@ -198,7 +199,7 @@ local function views(s)
     compact.leading = ui.hstack { spacing = p.gap.inline, icon, symbol(microphone, p.size.icon) }
     minimal = ui.zstack { align = "center", symbol(camera, 14),
       ui.canvas(p.size.minimal, p.size.minimal, function(g)
-        g:rect(14, 14, 8, 8, { corner = 4, color = p.color.background })
+        g:rect(14, 14, 8, 8, { corner = 4, color = ui.color.divider })
         g:rect(15, 15, 6, 6, { corner = 3, color = microphone.accent })
       end, { key = microphone.capability }),
     }

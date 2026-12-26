@@ -3,9 +3,10 @@
 @id          battery
 @name        电池
 @description 电量按需指示与充电、低电量、电量告急分级提醒
-@version     0.1.5
+@version     0.1.7
 @author      NodeLane
 @api         1
+@min_host    0.4.15
 @icon        battery.store/icon.png
 ==/IslandPlugin==
 
@@ -61,8 +62,7 @@ level = "prominent"
 local power = require "island.power"
 local p = require "island.presentation"
 local ui, cfg = island.ui, island.settings
-local green, orange, red = p.color.positive, p.color.warning, p.color.destructive
-local primary = p.color.primary
+local C = ui.color
 local plugged_idle = "电源供电，未在充电"
 
 local function percentage(pct, style, color, key)
@@ -85,14 +85,14 @@ local function remaining_time(seconds)
 end
 
 local function level_style(s)
-  if s.plugged then return "BatteryCharging", green, primary end
-  if s.percent <= cfg.critical then return "BatteryLow", red, red end
-  if s.percent <= cfg.low then return "BatteryLow", orange, orange end
-  return "Battery", green, primary
+  if s.plugged then return "BatteryCharging", "positive" end
+  if s.percent <= cfg.critical then return "BatteryLow", "destructive" end
+  if s.percent <= cfg.low then return "BatteryLow", "warning" end
+  return "Battery", "positive"
 end
 
 local function level_state(s, estimate)
-  local sym, accent, pct_color = level_style(s)
+  local sym, tone = level_style(s)
   local title, sub = "电池供电", estimate or "正在使用电池放电"
   if s.plugged then
     title, sub = "电源已接通", plugged_idle
@@ -106,7 +106,7 @@ local function level_state(s, estimate)
   end
   return {
     pct = s.percent, plugged = s.plugged, saver = s.saver,
-    sym = sym, accent = accent, pct_color = pct_color, low = cfg.low, critical = cfg.critical,
+    sym = sym, tone = tone, low = cfg.low, critical = cfg.critical,
     title = title, sub = sub,
   }
 end
@@ -119,12 +119,14 @@ local function level_changed(previous, state)
 end
 
 local function level_views(s)
+  local accent = C[s.tone]
+  local pct_color = s.tone == "positive" and C.text.primary or accent
   local views = p.activity {
-    size = "m", icon = s.sym, color = s.accent, title = s.title, subtitle = s.sub,
-    status = percentage(s.pct, "metric", s.pct_color, "pct"),
-    trailing = percentage(s.pct, "kpi", s.pct_color, "pct"),
+    size = "m", icon = s.sym, color = accent, title = s.title, subtitle = s.sub,
+    status = percentage(s.pct, "metric", pct_color, "pct"),
+    trailing = percentage(s.pct, "kpi", pct_color, "pct"),
     bottom = ui.vstack { spacing = p.gap.controls, align = "start",
-      ui.progress(s.pct / 100, { key = "bar", color = s.accent }),
+      ui.progress(s.pct / 100, { key = "bar", color = accent }),
       ui.hstack { spacing = p.gap.controls,
         caption(s.saver and "节电模式已开启" or ("低电量提醒 " .. s.low .. "%")),
         ui.spacer(),
@@ -133,7 +135,7 @@ local function level_views(s)
     },
   }
   views.compact.vertical = ui.vstack { spacing = 4, views.minimal,
-    percentage(s.pct, "caption", s.pct_color, "pct"),
+    percentage(s.pct, "caption", pct_color, "pct"),
   }
   return views
 end
@@ -141,9 +143,9 @@ end
 local function charging_views(s)
   local pct = s.percent
   local sub = pct >= 100 and "电池已充满" or (s.charging and "正在充电" or plugged_idle)
-  local metric = percentage(pct, "metric", green, "pct")
+  local metric = percentage(pct, "metric", C.positive, "pct")
   return p.alert {
-    size = "s", icon = "BatteryCharging", color = green, compact_title = true,
+    size = "s", icon = "BatteryCharging", color = C.positive, compact_title = true,
     title = "已连接电源", subtitle = sub, status = metric, trailing = metric,
   }
 end
@@ -170,19 +172,20 @@ end
 
 local function low_views(pct)
   return p.alert {
-    size = "s", icon = "BatteryLow", color = orange, compact_title = true,
-    title = "电量偏低", subtitle = "剩余 " .. pct .. "%", status = percentage(pct, "metric", orange),
-    trailing = ui.button(ui.symbol("Dismiss"), function() dismiss("low") end, { key = "dismiss" }),
+    size = "s", icon = "BatteryLow", color = C.warning, compact_title = true,
+    title = "电量偏低", subtitle = "剩余 " .. pct .. "%", status = percentage(pct, "metric", C.warning),
+    trailing = ui.button(ui.symbol("Dismiss"), function() dismiss("low") end,
+      { key = "dismiss", accessible_name = "关闭本次低电量提醒" }),
   }
 end
 
 local function critical_views(pct, estimate)
   return p.alert {
-    size = "l", icon = "Warning", color = red, compact_title = true,
+    size = "l", icon = "Warning", color = C.destructive, compact_title = true,
     title = "电量告急", subtitle = "请立即连接电源",
-    status = percentage(pct, "metric", red, "pct"), trailing = percentage(pct, "kpi", red, "pct"),
+    status = percentage(pct, "metric", C.destructive, "pct"), trailing = percentage(pct, "kpi", C.destructive, "pct"),
     bottom = ui.vstack { spacing = p.gap.controls, align = "start",
-      ui.progress(pct / 100, { color = red }),
+      ui.progress(pct / 100, { color = C.destructive }),
       caption(estimate or "请保存正在处理的工作"),
       ui.spacer(),
       p.actions { { key = "dismiss", label = "知道了", on_click = function() dismiss("critical") end } },
@@ -196,15 +199,15 @@ local low_latched, critical_latched = false, false
 island.preview(function(request)
   if request.kind == "activity" and request.channel == "level" then
     local state = level_state({ percent = 76, plugged = false, saver = false }, remaining_time(7200))
-    return { view = level_views(state), accent = state.accent }
+    return { view = level_views(state), accent = C[state.tone] }
   end
   if request.kind ~= "alert" then return end
   if request.channel == "charging" then
-    return { view = charging_views { percent = 58, charging = true }, accent = green }
+    return { view = charging_views { percent = 58, charging = true }, accent = C.positive }
   elseif request.channel == "low" then
-    return { view = low_views(cfg.low), accent = orange }
+    return { view = low_views(cfg.low), accent = C.warning }
   elseif request.channel == "critical" then
-    return { view = critical_views(cfg.critical, remaining_time(300)), accent = red }
+    return { view = critical_views(cfg.critical, remaining_time(300)), accent = C.destructive }
   end
 end)
 
@@ -234,9 +237,9 @@ local function refresh()
   local estimate = remaining_time(s.remaining_seconds)
   local state = level_state(s, estimate)
   -- set 只更新 state；强调色改变时以同一 id 接管 Activity。
-  if not previous or previous.accent ~= state.accent then
+  if not previous or previous.tone ~= state.tone then
     level = island.activity {
-      id = "level", channel = "level", priority = 30, accent = state.accent,
+      id = "level", channel = "level", priority = 30, accent = C[state.tone],
       state = state, view = level_views,
     }
   elseif level_changed(previous, state) then
@@ -247,7 +250,7 @@ local function refresh()
     dismiss("low")
     dismiss("critical")
     if previous and not previous.plugged then
-      publish_alert("charging", charging_views(s), green)
+      publish_alert("charging", charging_views(s), C.positive)
     end
     return
   end
@@ -264,11 +267,11 @@ local function refresh()
     low_latched = true
     dismiss("low")
     if not critical_latched or (alerts.critical and (changed or state.sub ~= previous.sub)) then
-      publish_alert("critical", critical_views(pct, estimate), red)
+      publish_alert("critical", critical_views(pct, estimate), C.destructive)
       critical_latched = true
     end
   elseif pct <= cfg.low and (not low_latched or (alerts.low and changed)) then
-    publish_alert("low", low_views(pct), orange)
+    publish_alert("low", low_views(pct), C.warning)
     low_latched = true
   end
 end

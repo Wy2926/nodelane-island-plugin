@@ -3,10 +3,10 @@
 @id          network
 @name        网络速度
 @description 主接口网速、出口 IP 与国家或地区、近 24 小时和累计流量
-@version     0.2.10
+@version     0.2.11
 @author      NodeLane
 @api         1
-@min_host    0.4.2
+@min_host    0.4.15
 @icon        network.store/icon.png
 @tags        网络 网速 流量
 ==/IslandPlugin==
@@ -42,8 +42,14 @@ resident = "always"
 ]]
 local network = require "island.network"
 local p = require "island.presentation"
-local ui, color, gap = island.ui, p.color, p.gap
-local blue, mint = "#50AEFF", "#44E3AB"
+local ui, C, gap = island.ui, island.ui.color, p.gap
+local color = C.text
+-- 地球插画保留原色；图例、速率和曲线共享收发色，画布另标出数据柱与刻度。
+local BLUE, MINT = "#50AEFF", "#44E3AB"
+local blue, mint = C.adaptive(BLUE), C.adaptive(MINT)
+local sent_bar = C.adaptive(BLUE, { usage = "series" })
+local received_bar = C.adaptive(MINT, { usage = "series" })
+local hour_tick = C.adaptive("#FFFFFF38", { usage = "stroke" })
 local act, pending, presentation, latest
 local expanded = false
 local serial = 0
@@ -165,7 +171,7 @@ end
 -- 经纬网只绘制一次，出口变化时只替换地址和位置。
 local globe = ui.canvas(64, 64, function(g)
     local glow = g:radial_gradient(23, 19, 51, {{0, "#187FAD"}, {1, "#04152E"}})
-    local grid = { width = 1.4, color = g:linear_gradient(9, 6, 49, 59, {{0, "#8BFFE7"}, {1, blue}}) }
+    local grid = { width = 1.4, color = g:linear_gradient(9, 6, 49, 59, {{0, "#8BFFE7"}, {1, BLUE}}) }
     g:rect(4, 4, 56, 56, { color = glow, corner = 28 })
     g:arc(32, 32, 28, 0, 360, grid)
     for _, sign in ipairs({-1, 1}) do
@@ -177,7 +183,7 @@ local globe = ui.canvas(64, 64, function(g)
     g:line(4, 32, 60, 32, grid)
     g:bezier({{6,43}, {26,40}, {43,3}, {58,17}}, { color = "#FFFFFF", width = 2 })
     g:rect(3, 40, 6, 6, { color = "#FFFFFF", corner = 3 })
-    g:rect(54, 13, 8, 8, { color = mint, corner = 4 })
+    g:rect(54, 13, 8, 8, { color = MINT, corner = 4 })
 end, { key = "network" })
 
 local function address(ip, key)
@@ -214,9 +220,9 @@ local function overview(t)
         for i, hour in ipairs(t.hours) do
             local x = (i - 1) * 18 + 2
             local up, down = 54 * hour.sent / peak, 54 * hour.received / peak
-            g:rect(x, 52, 13, 2, { color = "#FFFFFF38", corner = 1 })
-            if down > 0 then g:rect(x, 54-down, 13, down, { color = mint, corner = 3 }) end
-            if up > 0 then g:rect(x, 54-down-up, 13, up, { color = blue, corner = 3 }) end
+            g:rect(x, 52, 13, 2, { color = hour_tick, corner = 1 })
+            if down > 0 then g:rect(x, 54-down, 13, down, { color = received_bar, corner = 3 }) end
+            if up > 0 then g:rect(x, 54-down-up, 13, up, { color = sent_bar, corner = 3 }) end
         end
     end, { key = "hours", transition = "none", frame = { w = "fill" } })
     return ui.vstack { key = "overview", spacing = 10,
@@ -336,7 +342,7 @@ local function view(s, preview)
     compact.vertical = ui.vstack { spacing = 4, vertical_up, vertical_down }
     return {
         compact = compact,
-        minimal = ui.symbol("Globe", { key = "network", color = s.row and color.accent or color.tertiary }),
+        minimal = ui.symbol("Globe", { key = "network", color = s.row and C.accent or color.tertiary }),
         expanded = {
             size = "xl",
             leading = globe,
@@ -423,7 +429,7 @@ island.preview(function(request)
             durations[i] = 1
         end
         uploads[30], downloads[30] = 680000, 8400000
-        return { accent = color.accent, view = view({
+        return { accent = C.accent, view = view({
             row = { name = "以太网", ip = "192.0.2.18", link = 1000000000 },
             wan = { ip = "203.0.113.42", country = "新加坡" },
             up = 680000, down = 8400000, traffic = t,
@@ -433,7 +439,7 @@ island.preview(function(request)
 end)
 
 act = island.activity {
-    id = "speed", channel = "speed", priority = 20, accent = color.accent, view = view,
+    id = "speed", channel = "speed", priority = 20, accent = C.accent, view = view,
     state = { row = network.sample() or false, wan = {}, up = 0, down = 0, traffic = network.traffic(0, 0),
               minute = math.floor(os.time() / 60),
               uploads = history(nil, 0), downloads = history(nil, 0), durations = history(nil, 0) },

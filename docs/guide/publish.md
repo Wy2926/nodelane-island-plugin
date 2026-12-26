@@ -10,7 +10,7 @@
 $ErrorActionPreference = 'Stop'
 $cli = "$HOME\Downloads\island-cli.exe"
 $id = 'notes'
-$version = '0.2.3'
+$version = '0.2.4'
 $store = ".\plugins\$id\store"
 $pkg = ".\packages\$id-$version.island"
 # 首次执行 & $cli login，按提示输入令牌

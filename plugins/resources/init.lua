@@ -3,10 +3,10 @@
 @id          resources
 @name        资源占用
 @description 查看 CPU、GPU、内存和磁盘负载、各逻辑处理器频率及高占用进程
-@version     0.2.7
+@version     0.2.8
 @author      NodeLane
 @api         1
-@min_host    0.4.2
+@min_host    0.4.15
 @icon        resources.store/icon.png
 @tags        系统 CPU GPU 内存 磁盘
 ==/IslandPlugin==
@@ -54,13 +54,23 @@ resident = "always"
 ]]
 local resources = require "island.resources"
 local p = require "island.presentation"
-local ui, cfg, color = island.ui, island.settings, p.color
+local ui, cfg, C = island.ui, island.settings, island.ui.color
+local color = C.text
 local act, sampler, tick
 local visible, expanded, idle_pages = false, false, nil
 local order = { "cpu", "gpu", "memory", "disk" }
 local labels = { cpu = "CPU", gpu = "GPU", memory = "内存", disk = "磁盘" }
 local letters = { cpu = "C", gpu = "G", memory = "M", disk = "D" }
-local palette = { cpu = "#55C9FF", gpu = "#B69AFF", memory = "#FF739B", disk = "#FFB54C" }
+local palette = {
+    cpu = C.adaptive("#55C9FF"), gpu = C.adaptive("#B69AFF"),
+    memory = C.adaptive("#FF739B"), disk = C.adaptive("#FFB54C"),
+}
+local load_stops = {
+    { 0, C.adaptive("#0A84FF", { usage = "series" }) },
+    { 1, C.adaptive("#64FFDB", { usage = "series" }) },
+}
+-- 详情图例用橙色标记请求频率，不随告警状态色切换。
+local requested_ink = C.adaptive("#FF9F0A")
 
 local function enabled()
     local items = {}
@@ -72,9 +82,9 @@ end
 
 local function tint(v)
     if not v then return color.tertiary end
-    if v >= 0.85 then return color.destructive end
-    if v >= 0.60 then return color.warning end
-    return color.positive
+    if v >= 0.85 then return C.destructive end
+    if v >= 0.60 then return C.warning end
+    return C.positive
 end
 
 local function text(value, style, tint, key, width)
@@ -199,7 +209,7 @@ local function load_graph(cores)
     local graph = ui.canvas(200, 36, function(g)
         local n = math.min(#cores, 40)
         local stride = 200 / n
-        local fill = g:linear_gradient(0, 36, 0, 0, {{0, "#0A84FF"}, {1, "#64FFDB"}})
+        local fill = g:linear_gradient(0, 36, 0, 0, load_stops)
         for i = 1, n do
             local peak = 0
             for j = math.floor((i - 1) * #cores / n) + 1, math.floor(i * #cores / n) do
@@ -207,7 +217,7 @@ local function load_graph(cores)
                 if usage then measured = true; peak = math.max(peak, usage) end
             end
             local x, w = (i - 1) * stride, stride * 0.72
-            g:rect(x, 0, w, 36, { corner = 3, color = color.surface })
+            g:rect(x, 0, w, 36, { corner = 3, color = C.divider })
             if peak > 0 then g:rect(x, 36 * (1 - peak), w, 36 * peak, { corner = 3, color = fill }) end
         end
     end, { frame = { w = "fill" } })
@@ -224,7 +234,7 @@ local function core_row(core)
         ui.progress(core.usage or 0, { color = palette.cpu }),
         text(percent(core.usage), "metric", color.primary, nil, 37),
         text(frequency(core.mhz or core.requested_mhz), "metric",
-            core.mhz and color.primary or color.warning, nil, 68),
+            core.mhz and color.primary or requested_ink, nil, 68),
     }
 end
 
@@ -295,7 +305,7 @@ local function gpu(s)
         ui.vstack { spacing = 12, frame = { w = "fill" }, align = "start",
             heading("显存构成", color.secondary),
             ui.progress(a and b and a + b > 0 and a / (a + b) or 0, {
-                color = palette.gpu, track = a and b and a + b > 0 and palette.cpu or color.surface,
+                color = palette.gpu, track = a and b and a + b > 0 and palette.cpu or nil,
                 frame = { h = 10 } }),
             ui.hstack { text("专用显存", "subtitle", palette.gpu, nil, "fill"), text(bytes(a), "metric") },
             ui.hstack { text("共享显存", "subtitle", palette.cpu, nil, "fill"), text(bytes(b), "metric") },
@@ -427,7 +437,7 @@ local function configure(settings)
         act:set(state)
     else
         act = island.activity {
-            id = "usage", channel = "usage", priority = 20, accent = color.accent,
+            id = "usage", channel = "usage", priority = 20, accent = C.accent,
             state = state, view = view,
         }
     end
@@ -473,5 +483,5 @@ island.preview(function(request)
         gpu = { .25, .32, .48, .41, .28, .32, .34, .62, .76, .58, .65, .83, .77, .86 },
         disk_read = { 1, 3, 12, 8, 32, 22, 18, 5, 6, 15, 26, 20, 16, 24 },
         disk_write = { 8, 6, 14, 7, 6, 9, 2, 3, 4, 2, 9, 8, 6, 5 } }, true),
-        accent = color.accent }
+        accent = C.accent }
 end)

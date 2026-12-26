@@ -14,6 +14,7 @@ use island_core::{
     geometry::Viewport,
     layout::{self, CompactKind, Identity, Layout, Monospace, NodeId, Paint, Primitive, Slot},
     stage::{Gesture, Input, NavigationKey, StageEvent},
+    theme::palette::Role,
     view::{Color, Rect, ScrollMode, SeriesKind, Size, SymbolId, TextScroll},
 };
 use island_script::{PluginEvent, PluginHost, SettingsUpdate, UnloadResult};
@@ -26,7 +27,14 @@ use std::{
 use support::{Fixture, Gate};
 use windows::{Win32::System::LibraryLoader::GetModuleHandleW, core::HSTRING};
 
-const DEFAULT_ACCENT: Color = Color::rgb(0xFFAD89);
+const fn adaptive(seed: Color) -> Color {
+    Color {
+        role: Role::Adaptive,
+        ..seed
+    }
+}
+
+const DEFAULT_ACCENT: Color = adaptive(Color::rgb(0xFFAD89));
 const MODULES: [&str; 2] = ["media", "json"];
 
 fn plugin_files(modules: &[&str]) -> Fixture {
@@ -923,6 +931,17 @@ fn successive_large_covers_fit_the_host_image_budget() {
     let first = play("large:蓝", 0);
     let second = play("large:红", 2);
     for (view, channel) in [(first, 0), (second, 2)] {
+        // 连续换曲后，取色随新封面变化，原图和调暗的背景仍保留各自的像素。
+        let Paint::Series(wave) = &primitive(&view, "spectrum").paint else {
+            panic!("缺少封面配色波形");
+        };
+        let ink = wave.color.unwrap();
+        assert_eq!(ink.role, Role::Adaptive);
+        assert_eq!(ink.b > ink.r, channel == 0);
+        assert_ne!(ink.b, ink.r);
+        assert!(
+            matches!(&primitive(&view, "cover").paint, Paint::Image(i, _) if i.bgra[channel] == 255)
+        );
         assert!(view.primitives.iter().any(|p| {
             p.path.slot == Slot::Background
                 && matches!(&p.paint, Paint::Image(i, _)
@@ -1081,7 +1100,9 @@ fn qq_smtc_uses_system_art_and_shared_lyrics_as_seek_support_changes() {
     settings.insert("cover_theme".into(), false.into());
     p.apply(settings.clone());
     p.advance(300);
-    assert_cover(&expanded(&p.snapshot()), false);
+    let unthemed = p.snapshot();
+    assert_cover(&expanded(&unthemed), false);
+    bars(&compact(&unthemed, None), DEFAULT_ACCENT);
     assert!(p.trace().contains("lookup island.media.lyrics.1 夜航"));
 
     // 切换配色不应打断在途的多源查询，收起和展开共用本次结果。
@@ -1100,12 +1121,15 @@ fn qq_smtc_uses_system_art_and_shared_lyrics_as_seek_support_changes() {
     assert_eq!(run.text.content.as_ref(), long);
     assert!(matches!(run.text.scroll, Some(TextScroll::Progress(_))));
     let accent = run.text.color.unwrap();
+    assert_eq!(accent.role, Role::Adaptive);
     assert_ne!(accent, DEFAULT_ACCENT);
     bars(&single, accent);
 
     p.present(Some(Presentation::Expanded));
     let controls = expanded(&p.snapshot());
     assert_cover(&controls, true);
+    assert!(matches!(primitive(&controls, "2:seek").paint,
+        Paint::Slider(bar) if bar.color == Some(accent.with_alpha(0.75))));
     assert_heart(&controls, "2:like", "喜欢", true);
     p.click(&local, "1:like");
     assert!(!p.trace().contains("control like"));
@@ -1227,7 +1251,9 @@ fn heart_follows_the_player_without_animating_other_buttons_or_repeating_clicks(
     );
     let heart = button_icon(&ready, "1:like");
     let volume = button_icon(&ready, "show_volume");
-    assert!(matches!(&heart.paint, Paint::Symbol(s) if s.color == Some(Color::TEXT_PRIMARY)));
+    assert!(
+        matches!(&heart.paint, Paint::Symbol(s) if s.color == Some(Color::semantic(Role::Icon)))
+    );
     assert_eq!(heart.rect.width, volume.rect.width);
     assert_eq!(heart.rect.height, volume.rect.height);
     // 以暂停为中心，核对左右图标与点击区，避免音量图标又靠到末列右侧。
@@ -1268,7 +1294,7 @@ fn heart_follows_the_player_without_animating_other_buttons_or_repeating_clicks(
     assert_heart(&red, "1:like:1", "取消喜欢", true);
     assert!(
         matches!(&button_icon(&red, "1:like:1").paint, Paint::Symbol(s)
-        if s.color == Some(Color::SEMANTIC_DESTRUCTIVE))
+        if s.color == Some(Color::semantic(Role::Destructive)))
     );
     p.click(&red, "1:like:1");
     assert_eq!(p.trace().matches("control like").count(), 2);
@@ -1544,8 +1570,14 @@ fn equal_peaks_with_different_frequencies_move_different_bars_and_pause_stops_lo
     p.session("paused");
     let paused = p.snapshot();
     assert_eq!(p.trace().matches("spectrum false").count(), 2);
-    assert_eq!(bars(&compact(&paused, None), Color::TEXT_TERTIARY), quiet);
-    assert_eq!(bars(&expanded(&paused), Color::TEXT_TERTIARY), quiet);
+    assert_eq!(
+        bars(&compact(&paused, None), Color::semantic(Role::Tertiary)),
+        quiet
+    );
+    assert_eq!(
+        bars(&expanded(&paused), Color::semantic(Role::Tertiary)),
+        quiet
+    );
     p.assert_no_updates();
     p.present(Some(Presentation::Compact));
     p.assert_quiet();
@@ -1684,7 +1716,7 @@ fn volume_follows_the_default_output_and_never_commits_to_its_replacement() {
         assert_eq!(Some(symbol.id), SymbolId::parse("Volume"));
         assert_eq!(symbol.color, Some(tint));
     };
-    check_speaker(speaker, Color::TEXT_PRIMARY);
+    check_speaker(speaker, Color::semantic(Role::Icon));
     p.click(&initial, "show_volume");
     let controls = expanded(&p.snapshot());
     let active = button_icon(&controls, "show_progress");
@@ -1786,6 +1818,7 @@ fn second_page_follows_fractional_lyric_timestamps_and_seeks_both_ways() {
         let mut highlighted = 0;
         for b in lines {
             let Paint::Text(t) = &b.paint else { panic!() };
+            near(b.opacity, 1.);
             near(b.rect.center().0, layout.size.width / 2.);
             if t.text.color == Some(DEFAULT_ACCENT) {
                 highlighted += 1;
@@ -1801,7 +1834,17 @@ fn second_page_follows_fractional_lyric_timestamps_and_seeks_both_ways() {
     };
     check("第三句");
     p.advance(200);
-    check("第四句");
+    let fourth = check("第四句");
+    for (i, role) in [
+        (3, Role::Secondary),
+        (2, Role::Tertiary),
+        (7, Role::Tertiary),
+    ] {
+        let line = primitive(&fourth, &format!("1:line:{i}"));
+        assert!(
+            matches!(&line.paint, Paint::Text(t) if t.text.color == Some(Color::semantic(role)))
+        );
+    }
     // 歌词页没有进度控件，模拟播放器从外部前后跳转。
     for (position, text) in [("93.75", "副歌"), ("6.25", "第一句")] {
         p.send("fixture.position", Some(position));
@@ -1876,7 +1919,7 @@ fn seeking_respects_the_current_track_and_recovers_after_a_refusal() {
     let readonly = expanded(&p.snapshot());
     assert!(matches!(
         primitive(&readonly, "bar").paint,
-        Paint::Progress(bar) if bar.color == Some(Color::TEXT_TERTIARY)
+        Paint::Progress(bar) if bar.color == Some(Color::semantic(Role::Tertiary))
     ));
     p.slide(&old, "1:seek", 0.5);
     p.click(&readonly, "1:pause");
@@ -2215,7 +2258,7 @@ fn lyrics_stay_expandable_and_readable_without_timeline_or_output() {
     assert!(primitive(&large, "1:line:1").rect.height >= 28.);
     assert!(
         matches!(&primitive(&large, "1:line:1").paint, Paint::Text(t)
-        if t.text.color == Some(Color::TEXT_PRIMARY) && t.text.style.metrics().size == 24.
+        if t.text.color == Some(Color::semantic(Role::Primary)) && t.text.style.metrics().size == 24.
         && matches!(t.text.scroll, Some(TextScroll::Progress(_))))
     );
     p.click(&large, "fold");
@@ -2480,7 +2523,8 @@ fn details_button_and_live_settings_control_the_timeline_and_accent() {
     let folded = assert_folded(&p.snapshot(), true);
     p.click(&folded, "show_volume");
     assert!(has_text(&expanded(&p.snapshot()), "60%"));
-    let amber = Color::SEMANTIC_WARNING;
+    // 用户选色恰好与内置状态色相同，仍需保留它作为媒体色的含义。
+    let amber = adaptive(Color::SEMANTIC_WARNING);
     assert_eq!(changed.accent, Some(amber));
     bars(&compact(&changed, None), amber);
     let badge = primitive(&volume_only, "cover_icon");
@@ -2491,11 +2535,11 @@ fn details_button_and_live_settings_control_the_timeline_and_accent() {
     p.settings("#30D158", true);
     let restored = p.snapshot();
     assert_timeline(&expanded(&restored), 88, 125);
-    assert_eq!(restored.accent, Some(Color::SEMANTIC_POSITIVE));
+    assert_eq!(restored.accent, Some(adaptive(Color::SEMANTIC_POSITIVE)));
     p.session("seekable");
     assert!(
         matches!(primitive(&expanded(&p.snapshot()), "1:seek").paint,
-        Paint::Slider(bar) if bar.color == Some(Color::SEMANTIC_POSITIVE.with_alpha(0.75)))
+        Paint::Slider(bar) if bar.color == Some(adaptive(Color::SEMANTIC_POSITIVE).with_alpha(0.75)))
     );
     p.assert_timers(1);
 }
@@ -2522,7 +2566,7 @@ fn invalid_config_uses_header_defaults_and_keeps_the_expanded_timeline_running()
     assert_defaults(&p, 65);
 
     p.settings("#FF9F0A", true);
-    assert_eq!(p.snapshot().accent, Some(Color::SEMANTIC_WARNING));
+    assert_eq!(p.snapshot().accent, Some(adaptive(Color::SEMANTIC_WARNING)));
     p.assert_timers(1);
 }
 
@@ -2534,23 +2578,24 @@ fn published_views_keep_the_selected_accent_but_use_readable_ink_on_black() {
         p.settings(format!("#{rgb:06x}"), true);
         let snapshot = p.snapshot();
         let accent = snapshot.accent.unwrap();
-        assert_eq!(accent, Color::rgb(rgb));
+        assert_eq!(accent, adaptive(Color::rgb(rgb)));
         let large = expanded(&snapshot);
-        bars(&compact(&snapshot, None), Color::TEXT_PRIMARY);
+        let primary = Color::semantic(Role::Primary);
+        bars(&compact(&snapshot, None), primary);
         assert!(matches!(&primitive(&large, "cover_icon").paint,
-            Paint::Symbol(s) if s.color == Some(Color::TEXT_PRIMARY)));
-        bars(&large, Color::TEXT_PRIMARY);
+            Paint::Symbol(s) if s.color == Some(primary)));
+        bars(&large, primary);
         // 深色强调色也不能淹没进度条或让播控多出彩底。
         assert!(matches!(primitive(&large, "bar").paint,
-            Paint::Progress(p) if p.color == Some(Color::TEXT_TERTIARY)));
+            Paint::Progress(p) if p.color == Some(Color::semantic(Role::Tertiary))));
         assert!(matches!(&primitive(&large, "1:pause").paint,
-            Paint::Button(b) if b.accent.unwrap().a == 0));
+            Paint::Button(b) if b.plain && b.accent.is_none()));
     }
     p.settings("#102870", true);
     p.session("seekable");
     assert!(
         matches!(primitive(&expanded(&p.snapshot()), "1:seek").paint,
-        Paint::Slider(bar) if bar.color.is_some_and(|tint| tint.b > tint.g && tint.g > tint.r))
+        Paint::Slider(bar) if bar.color.is_some_and(|tint| tint.role == Role::Adaptive && tint.b > tint.g && tint.g > tint.r))
     );
 }
 

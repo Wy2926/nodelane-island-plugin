@@ -1,4 +1,6 @@
 //! 用真实插件、表单和解码 DLL 回放脱敏响应。隔离联网、时钟、浏览器、凭据和账号存档。
+#[path = "common/badge.rs"]
+mod badge;
 #[path = "common/cdylib.rs"]
 mod cdylib;
 #[path = "common/inbox.rs"]
@@ -18,6 +20,7 @@ use island_core::{
     layout::{self, Identity, Layout, Monospace, NodeId, Paint},
     prefs::{ActionId, PrefsNode},
     stage::StageEvent,
+    theme::palette::SurfaceId,
     view::{Color, Key, ViewKind},
 };
 use island_script::{PluginHost, PrefsSession, PrefsUpdate, UnloadResult};
@@ -181,6 +184,8 @@ const DM: &str = r#"single_unread {"code":0,"data":{"follow_unread":1,"unfollow_
 fn scan_cancel_expiry_login_and_logout() {
     let f = files(false);
     let (mut host, rx) = f.start_with_drafts();
+    // 预览从入队起限时 300 ms；等入口和 DLL 加载完成后再请求。
+    assert!(step(&host, "idle").is_empty());
     preview::check(&host, "bilibili", "inbox", "未读");
     for (channel, text) in [
         ("at", "提到"),
@@ -293,9 +298,7 @@ fn follow(host: &PluginHost, view: &Layout, label: &str) {
     let Some(NodeId::Stable(Identity::Key(key))) = &text.parent_button else {
         panic!("{label} 不可点击")
     };
-    assert!(
-        matches!(&button(view, &key.0).paint, Paint::Button(b) if b.accent.is_some_and(|c| c.a == 0))
-    );
+    assert!(matches!(&button(view, &key.0).paint, Paint::Button(b) if b.plain));
     click(host, view, &key.0);
 }
 
@@ -603,11 +606,26 @@ fn quiet_likes_keep_unread_without_alerts_or_dock_activity() {
     let likes = lists(&host, &[LIKE]);
     check(&likes, false);
     assert!(!likes.iter().any(|c| matches!(c, HostCommand::Alert(_))));
+    let check_badge = |view: &Layout, count: &str, surface| {
+        assert!(
+            view.primitives
+                .iter()
+                .any(|p| p.paint == Paint::Surface(Color::surface(surface)))
+        );
+        let ink = Color::on_surface(surface);
+        assert!(view.primitives.iter().any(|p| {
+            matches!(&p.paint, Paint::Text(t) if &*t.text.content == count && t.text.color == Some(ink))
+        }));
+    };
     let home = snapshot(&likes, "2 条未读消息");
-    assert!(has(&home, "2") && has(&home, "•  年糕"));
-    assert!(!home.primitives.iter().any(
-        |p| matches!(p.paint, Paint::Progress(bar) if bar.color == Some(Color::rgb(0xDC2434)))
-    ));
+    assert!(has(&home, "•  年糕"));
+    check_badge(&home, "2", SurfaceId::Neutral);
+    assert!(
+        !home
+            .primitives
+            .iter()
+            .any(|p| matches!(p.paint, Paint::Surface(c) if c.surface == SurfaceId::Destructive))
+    );
 
     // 同批新赞不把提及变成汇总提醒。读完提及后只剩点赞，关闭静默立即恢复红点。
     step(&host, "tick 60");
@@ -615,7 +633,9 @@ fn quiet_likes_keep_unread_without_alerts_or_dock_activity() {
     let mixed = lists(&host, &[&next, AT]);
     check(&mixed, true);
     alert(&mixed, "at");
-    click(&host, &snapshot(&mixed, "4 条未读消息"), "at");
+    let home = snapshot(&mixed, "4 条未读消息");
+    check_badge(&home, "1", SurfaceId::Destructive);
+    click(&host, &home, "at");
     check(&step(&host, "absent unread"), false);
     check(&toggle(&mut host, false), true);
     step(&host, "tick 60");
@@ -1412,18 +1432,19 @@ fn local_history_recovers_after_timeout_and_survives_settings_and_account_change
     let [HostCommand::Upsert(activity)] = first.as_slice() else {
         panic!("首次未读不弹窗")
     };
+    assert_eq!(activity.views.minimal, activity.views.compact_vertical);
     for view in [
         compact(&activity.views, None),
         layout::minimal(&activity.views, None, &Monospace),
     ] {
-        let [avatar, dot] = view.primitives.as_slice() else {
-            panic!("收起时只应显示头像和未读红点")
+        let [avatar, dot, ring] = view.primitives.as_slice() else {
+            panic!("收起时只应显示头像、未读点底面和内环")
         };
         assert!(photo(&view, 1));
-        assert!(matches!(dot.paint, Paint::Progress(p) if p.color == Some(Color::rgb(0xDC2434))));
-        assert_eq!(dot.id, NodeId::Stable(Identity::Key("counter".into())));
+        badge::unread(dot, ring);
         assert_eq!(dot.rect.right(), avatar.rect.right());
         assert_eq!(dot.rect.y, avatar.rect.y);
+        assert_eq!(ring.id, NodeId::Stable(Identity::Key("counter".into())));
     }
     let full = snapshot(&first, "6 条未读消息");
     assert!(!compact(&activity.views, Some(&full)).has_elements());

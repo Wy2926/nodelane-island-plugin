@@ -11,6 +11,7 @@ use island_core::{
         self, CompactKind, Identity, Layout, Monospace, NodeId, Paint, Primitive, Slot,
         TextMeasurer,
     },
+    theme::palette::Role,
     view::{CanvasOp, Color, Rect, Size, SymbolId, TextStyle},
 };
 use island_script::{PluginEvent, PluginHost, PluginSpec, SettingsUpdate, UnloadResult, discover};
@@ -192,8 +193,8 @@ const PLUGIN: &str = include_str!("../../../plugins/privacy/init.lua");
 const STORE: &str =
     r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore";
 const LIMIT: Duration = Duration::from_millis(750);
-const MIC: Color = Color::SEMANTIC_WARNING;
-const CAM: Color = Color::SEMANTIC_DESTRUCTIVE;
+const MIC: Color = Color::semantic(Role::Warning);
+const CAM: Color = Color::semantic(Role::Destructive);
 
 struct Running(PluginHost);
 
@@ -409,7 +410,7 @@ fn check_minimal(layout: &Layout, name: &str, color: Color, both: bool) {
                 CanvasOp::Rect {
                     rect: Rect::new(14., 14., 8., 8.),
                     corner: 4.,
-                    color: Color::ISLAND_BG.into()
+                    color: Color::semantic(Role::Divider).into()
                 },
                 CanvasOp::Rect {
                     rect: Rect::new(15., 15., 6., 6.),

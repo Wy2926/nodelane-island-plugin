@@ -3,10 +3,10 @@
 @id          quick-shortcuts
 @name        快捷打开
 @description 把常用网址、文件和快捷方式收进灵动岛，自动获取图标并支持自定义图标与分组
-@version     0.1.1
+@version     0.1.3
 @author      NodeLane
 @api         1
-@min_host    0.4.13
+@min_host    0.4.16
 @icon        quick-shortcuts.store/icon.png
 @tags        效率 快捷方式 文件夹 网址
 ==/IslandPlugin==
@@ -114,6 +114,7 @@ model.sync(cfg)
 act = island.activity {
   id = "main",
   channel = "quick_shortcuts",
+  accent = view.accent,
   state = { revision = 0, page = 1, notice = false },
   view = function(state)
     return view.build(state, hooks)
@@ -138,6 +139,6 @@ island.preferences {
 
 island.preview(function(request)
   if request.kind == "activity" and request.channel == "quick_shortcuts" then
-    return { view = view.build(act.state, hooks) }
+    return { view = view.build(act.state, hooks), accent = view.accent }
   end
 end)

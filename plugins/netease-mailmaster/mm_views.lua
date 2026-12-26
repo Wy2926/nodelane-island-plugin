@@ -1,6 +1,7 @@
 local ui, p = island.ui, require "island.presentation"
-local red, gray = "#FF7682", p.color.secondary
-local rose, blue, white, silver = "#FF9EA7", "#97D5FF", "#FFFFFF", "#C4CBD7"
+local C = ui.color
+local red, rose, blue = C.adaptive("#FF7682"), C.adaptive("#FF9EA7"), C.adaptive("#97D5FF")
+local gray = C.text.secondary
 local function icon(size)
   return ui.image("netease-mailmaster.store/icon.png", { size = size, corner = 0, fit = "contain", key = "envelope" })
 end
@@ -12,7 +13,7 @@ function M.failed()
 end
 
 local function action(label, key, click, w, color, name, disabled)
-  return ui.button(ui.text(label, { color = disabled and p.color.disabled or color or p.color.primary }), click, {
+  return ui.button(ui.text(label, { color = color }), click, {
     key = key, accessible_name = name or label, accent = color, disabled = disabled or false,
     frame = { w = w, h = 30 }, shrink = false,
   })
@@ -40,9 +41,9 @@ end
 local function header(row, detail)
   local address = detail and row.address and row.address ~= row.sender
   return ui.vstack { align = "start", spacing = address and 3 or 7, frame = { w = "fill" },
-    field("主题", rose, row.subject, "title", white, "subject:" .. row.key, detail),
-    field("发件人", blue, row.sender, "subtitle", "#D4EDFF", "sender:" .. row.key, detail),
-    address and field("地址", silver, row.address, "label", silver, "address:" .. row.key, true) or nil }
+    field("主题", rose, row.subject, "title", nil, "subject:" .. row.key, detail),
+    field("发件人", blue, row.sender, "subtitle", C.text.primary, "sender:" .. row.key, detail),
+    address and field("地址", gray, row.address, "label", gray, "address:" .. row.key, true) or nil }
 end
 
 local function summary(row)
@@ -50,27 +51,25 @@ local function summary(row)
   return row.summary ~= "" and row.summary or "内容同步中，可在邮箱大师查看原文"
 end
 
--- L 的底部有 98 DIP，XL 有 140 DIP。文本用宿主原生字号，画布只画底色与分隔线。
-local function panel(width, height)
-  return ui.canvas(width,height,function(g)
-    g:rect(0,0,width,height,{corner=13,color="#1D1E23"})
-    g:rect(51,12,1,height-24,{color="#484A52"})
-  end,{frame={w="fill",h=height}})
+-- 正文栏两端各留 12 DIP，分隔线不随内容宽度缩放。
+local function divider(height)
+  return ui.canvas(1, height - 24, function(g)
+    g:rect(0, 0, 1, height - 24, { color = C.divider })
+  end)
 end
-local banner_panel, detail_panel = panel(340,60), panel(432,98)
-local function body(row,detail)
-  local h = detail and 98 or 60
-  return ui.zstack { frame = { w="fill",h=h },
-    detail and detail_panel or banner_panel,
-    ui.hstack { spacing = 11, padding = { x=13 }, frame = { w="fill" },
-      ui.text("正文", {style="label",color=silver,frame={w=39},shrink=false}),
-      ui.text(summary(row), { style="subtitle", color=row.summary~="" and white or silver,
-        key="body:" .. row.key, lines=detail and 4 or 2, frame={w="fill"} }) } }
+local banner_divider, detail_divider = divider(60), divider(98)
+local function body(row, detail)
+  return ui.hstack { surface = "neutral", spacing = 0, padding = { x = 13 },
+    frame = { w = "fill", h = detail and 98 or 60 },
+    ui.text("正文", { style = "label", color = gray, frame = { w = 38 }, shrink = false }),
+    detail and detail_divider or banner_divider,
+    ui.text(summary(row), { style = "subtitle", color = row.summary == "" and gray or nil,
+      key = "body:" .. row.key, lines = detail and 4 or 2, padding = { left = 11 }, frame = { w = "fill" } }) }
 end
 
 local function inline(label,tint,text,width,style)
   return ui.text({{text=label .. "  ",color=tint},text}, {
-    style=style or "label",color=white,frame={w=width or "fill"},shrink=not width })
+    style=style or "label",color=C.text.primary,frame={w=width or "fill"},shrink=not width })
 end
 
 local function list_view(s, cb)
@@ -84,9 +83,9 @@ local function list_view(s, cb)
     local title = ui.vstack { align = "start", spacing = 2, padding={x=13}, frame = { w = "fill" },
       ui.hstack { spacing=7,frame={w="fill"},
         inline("主题",rose,row.subject), inline("发件人",blue,row.sender,105) },
-      inline("正文",silver,summary(row),nil,"subtitle") }
+      inline("正文",gray,summary(row),nil,"subtitle") }
     list[#list+1] = ui.hstack { spacing = 6, frame = { w = "fill", h = 42 },
-      ui.button(title, open, { key = "read:" .. row.key, accessible_name = "查看 " .. row.subject,
+      ui.button(title, open, { key = "read:" .. row.key, style = "plain", accessible_name = "查看 " .. row.subject,
         frame = { w = "fill", h = 42 } }),
       mark_button(row, cb.mark, s.marking, true),
       reply_button(row, cb.start, true) }
@@ -133,7 +132,7 @@ function M.inbox(s, cb)
     if ready and s.unread == 0 and not s.show_zero then return nil end
     local label = ready and (vertical and s.unread > 99 and "99+" or tostring(s.unread)) or "–"
     return ui.text(label, { key = "unread", style = vertical and "caption" or "metric",
-      color = ready and s.unread > 0 and p.color.primary or gray,
+      color = ready and s.unread > 0 and C.text.primary or gray,
       transition = ready and "numeric" or "fade" })
   end
   -- 这里不要绑定按钮。横排、竖排和精简图标的点击全部交给 Island 展开。
@@ -159,7 +158,7 @@ function M.arrival(n, row, start, mark, pending)
       bottom = ui.vstack { align = "start", spacing = 6, frame = { w = "fill" },
         body(row,false),
         ui.hstack { frame = { w = "fill", h = 32 }, spacing = 6,
-          ui.text(count, { style = "label", color = silver, frame = { w = "fill" } }),
+          ui.text(count, { style = "label", color = gray, frame = { w = "fill" } }),
           mark_button(row,mark,pending),
           reply_button(row, start) },
       },

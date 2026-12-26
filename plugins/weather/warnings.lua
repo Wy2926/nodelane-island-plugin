@@ -1,4 +1,5 @@
 local ui, json = island.ui, require "island.json"
+local C = ui.color
 local M = { url = "https://www.nmc.cn/publish/alarm.html" }
 local act, request, open, subscriptions
 local timer, pending, alert, headlines
@@ -102,30 +103,31 @@ local function rows(items, first, summary, icon)
     if summary then
         -- 按 L 档横幅排版，三条合并时为摘要留出一行。
         height = #items >= 3 and 26 or 32
-        list[1] = ui.text(summary, { lines = math.max(1, 4 - #items), style = "label",
-            frame = { w = "fill" }, color = "#F0F5FF" })
+        list[1] = ui.text(summary, { lines = math.max(1, 4 - #items), style = "label", frame = { w = "fill" } })
     end
     for i = first, math.min(first + 2, #items) do
         local item = items[i]
+        -- 记录保留预警等级的原色，只有视图需要按用途调整前景。
+        local tint = C.adaptive(item.tint)
         local station = ui.text(item.station, { frame = { w = "fill" }, truncate = "head",
-            style = summary and "label" or "subtitle", color = "#DFE9F6" })
+            style = summary and "label" or "subtitle", color = C.text.secondary })
         local leading, label
         if summary then
             leading = station
-            label = ui.text(#items == 1 and "阅读详情" or item.title, { style = "caption", color = item.tint })
+            label = ui.text(#items == 1 and "阅读详情" or item.title, { style = "caption", color = tint })
         else
             leading = item.scene and icon(item.scene, true, 36, "hazard:" .. item.id)
-                or ui.symbol("Warning", { size = 30, color = item.tint, frame = { w = 36 } })
+                or ui.symbol("Warning", { size = 30, color = tint, frame = { w = 36 } })
             label = ui.vstack { align = "start", spacing = 4, frame = { w = "fill" },
-                ui.text(item.title, { style = "title", color = item.tint, truncate = "head" }), station }
+                ui.text(item.title, { style = "title", color = tint, truncate = "head" }), station }
         end
         local row = ui.hstack { spacing = summary and 8 or 12, padding = { x = summary and 10 or 20 },
             frame = { w = "fill" }, leading, label,
             ui.text(item.time:sub(12), { style = "metric", shrink = false }),
-            ui.symbol("ChevronRight", { size = 11, color = item.tint }) }
+            ui.symbol("ChevronRight", { size = 11, color = tint }) }
         list[#list + 1] = ui.button(row, function() read_article(item, summary ~= nil) end, {
             key = "article:" .. item.id, accessible_name = "阅读预警：" .. item.raw,
-            frame = { w = "fill", h = height }, accent = item.tint .. "58" })
+            frame = { w = "fill", h = height }, style = "plain" })
     end
     if not summary then
         list.frame.h = 244
@@ -141,7 +143,7 @@ end
 
 -- 胶囊和展开体共用稳定 Key，交给宿主移动同一枚图标。
 function M.icon(tint, size)
-    return ui.symbol("Warning", { key = "signal", size = size, color = tint })
+    return ui.symbol("Warning", { key = "signal", size = size, color = C.adaptive(tint) })
 end
 
 -- 宿主点击普通按钮后自动结束横幅。只清本批提醒，保留近一小时的记录和去重标记。
@@ -159,11 +161,11 @@ local function banner(items, preview)
     return { compact = {
         leading = ui.hstack { spacing = 5, M.icon(top.tint, 16),
             ui.text(top.area, { truncate = "head" }) },
-        trailing = ui.text(top.title, { color = top.tint, style = "metric" }) },
+        trailing = ui.text(top.title, { color = C.adaptive(top.tint), style = "metric" }) },
         expanded = { size = "l", header_height = 48, background = backdrop(top.tint),
             leading = M.icon(top.tint, 38),
             center = ui.vstack { align = "start", spacing = 4,
-                ui.hstack { spacing = 8, ui.text(label, { style = "caption", color = top.tint }),
+                ui.hstack { spacing = 8, ui.text(label, { style = "caption", color = C.adaptive(top.tint) }),
                     ui.text("中央气象台", { style = "caption" }) },
                 ui.text(top.title, { style = "kpi" }) },
             trailing = ui.button(ui.symbol("Dismiss", { size = 16 }), function() end_banner(items) end,
@@ -174,7 +176,7 @@ end
 local function back(label, tint, action)
     -- leading 默认居中，撑满该栏后把空白留在按钮右侧。
     return ui.hstack { frame = { w = "fill" },
-        ui.button(ui.symbol("ChevronLeft", { size = 17, color = tint }), action,
+        ui.button(ui.symbol("ChevronLeft", { size = 17 }), action,
             { key = label, accessible_name = label, frame = { w = 36, h = 36 } }), ui.spacer(), M.icon(tint, 18) }
 end
 
@@ -187,11 +189,11 @@ local function reading(item, index)
             act:set { article = false, bulletin = math.ceil(index / 3) }
         end),
         center = ui.vstack { align = "start", spacing = 4,
-            ui.text(item.title, { style = "title", color = item.tint, truncate = "head" }),
-            ui.text(item.station .. " · " .. item.time:sub(12), { style = "caption", color = "#DFE9F6", truncate = "head" }) },
+            ui.text(item.title, { style = "title", color = C.adaptive(item.tint), truncate = "head" }),
+            ui.text(item.station .. " · " .. item.time:sub(12), { style = "caption", color = C.text.secondary, truncate = "head" }) },
         trailing = ui.button(ui.text("官网原文"), function() open(article_url(item)) end, {
-            key = "source:" .. item.id, frame = { w = 84, h = 32 }, accent = item.tint .. "60" }),
-        bottom = ui.scroll_text(body, { key = "body:" .. item.id, style = "subtitle", color = "#F0F5FF" }) }
+            key = "source:" .. item.id, frame = { w = 84, h = 32 }, accent = C.adaptive(item.tint .. "60") }),
+        bottom = ui.scroll_text(body, { key = "body:" .. item.id, style = "subtitle", color = C.text.primary }) }
 end
 
 -- 横幅只预取首条。点开时复用同一请求，迟到的正文只能刷新对应编号的视图。
@@ -219,19 +221,19 @@ function M.preview()
         parse { alertid = "33010041600000_20260612141500", title = "杭州市气象台发布暴雨橙色预警信号", issuetime = "2026/06/12 14:15" },
         parse { alertid = "31000041600000_20260612141000", title = "上海市气象台发布雷电黄色预警信号", issuetime = "2026/06/12 14:10" },
     }
-    return { accent = items[1].tint, view = banner(items, "预计未来 3 小时部分地区雨量可达 50 毫米以上，请注意防范低洼地带积水。") }
+    return { accent = C.adaptive(items[1].tint), view = banner(items, "预计未来 3 小时部分地区雨量可达 50 毫米以上，请注意防范低洼地带积水。") }
 end
 
 function M.button(s)
     local n = #s.signals
     local text = n == 0 and "预警查询失败" or ("预警 %d"):format(n)
-    local tint = n == 0 and "#FFD479" or s.alert_tint or "#D9F2FF"
+    local tint = n == 0 and C.warning or s.alert_tint and C.adaptive(s.alert_tint) or nil
     return ui.button(ui.hstack { spacing = 3, padding = { x = 6 },
-        s.alert_tint and M.icon(tint, 14) or nil, ui.text(text, { style = "caption", color = tint }) },
+        s.alert_tint and M.icon(s.alert_tint, 14) or nil, ui.text(text, { style = "caption", color = tint }) },
         function()
             if n == 0 then open(M.url) else act:set { bulletin = 1, alert_tint = false } end
         end, { key = "warnings", accessible_name = n == 0 and "打开中央气象台" or "查看多地预警",
-            accent = tint .. "52", frame = { h = 26 }, shrink = false })
+            accent = tint, frame = { h = 26 }, shrink = false })
 end
 
 function M.bulletin(s, icon)
@@ -258,7 +260,7 @@ function M.bulletin(s, icon)
     return { header_height = 50, background = backdrop(tint),
         leading = back("返回天气", tint, function() act:set { bulletin = false } end),
         center = ui.vstack { align = "start", spacing = 4,
-            ui.text("多地预警 · " .. n .. " 条", { style = "title", color = tint }),
+            ui.text("多地预警 · " .. n .. " 条", { style = "title", color = C.adaptive(tint) }),
             ui.text(s.warning_failed and "更新失败" or "近 1 小时发布", { style = "caption" }) },
         trailing = source(), bottom = ui.pager(pages) }
 end
@@ -319,7 +321,7 @@ local function publish()
     -- 每轮只发一条，避免同一预警命中多个关注地点、或多台同时发布造成刷屏。
     if #fresh > 0 then
         headlines = fresh
-        alert = island.alert { id = "signals", channel = "warning", accent = fresh[1].tint,
+        alert = island.alert { id = "signals", channel = "warning", accent = C.adaptive(fresh[1].tint),
             duration = 10, ttl = 60, view = banner(fresh),
             on_click = function() read_article(fresh[1], true) end,
             on_end = function() end_banner(fresh) end }

@@ -3,10 +3,10 @@
 @id          weather
 @name        天气
 @description 电脑定位、搜索地名或输入经纬度，查看实况、逐时和未来 6 天预报。可单独订阅多地气象预警，在岛上阅读正文和防御指南。
-@version     0.5.0
+@version     0.5.3
 @author      NodeLane
 @api         1
-@min_host    0.4.13
+@min_host    0.4.16
 @icon        weather.store/icon.png
 @tags        生活 天气预报 气温 降水 气象预警
 ==/IslandPlugin==
@@ -25,7 +25,7 @@ options = [{ value = "stoeaves", label = "StoneLeaves · 和风天气" }, { valu
 [capsule_background]
 type = "toggle"
 label = "收起胶囊跟随天气显示背景"
-description = "默认关闭，收起胶囊保持宿主默认黑色；开启后在胶囊上显示随天气变化的深色背景，已保证白色读数清晰可读。"
+description = "默认关闭，收起胶囊沿用宿主背景；开启后显示随天气变化的天空。"
 default = false
 
 [warnings]
@@ -49,8 +49,13 @@ warning = { kind = "alert", label = "多地气象预警", level = "banner", desc
 ]]
 local ui, p = island.ui, require "island.presentation"
 local warnings = require "warnings"
-local color, gap = p.color, p.gap
-local sky_blue, gold, ice = "#85D9FF", "#FFD479", "#D9F2FF"
+local C, gap = ui.color, p.gap
+-- 冷暖读数、趋势线和天气图标共用原色，画布另标明实际用途。
+local cold, warm = "#85D9FF", "#FFD479"
+local sky_blue, gold = C.adaptive(cold), C.adaptive(warm)
+local cold_line, warm_line = C.adaptive(cold, { usage = "series" }), C.adaptive(warm, { usage = "series" })
+local function icon_color(seed) return C.adaptive(seed, { usage = "icon" }) end
+local blue_icon, sun, ice = icon_color(cold), icon_color(warm), icon_color("#D9F2FF")
 local act, refresh, activate, providers
 local cache = {}
 local conditions = {
@@ -95,7 +100,7 @@ local function moon(g, x, y, r)
 end
 
 local function wind(g)
-    local pen = { color = sky_blue, width = 1.4 }
+    local pen = { color = blue_icon, width = 1.4 }
     g:line(2, 5, 9, 5, pen)
     g:arc(9, 3, 2, 90, -250, pen)
     g:line(1, 8, 12, 8, pen)
@@ -116,9 +121,10 @@ local function icon(kind, day, size, key)
                     local a = math.pi * i / 4
                     local dx, dy = math.cos(a), math.sin(a)
                     g:line(x + (r + 4) * dx, y + (r + 4) * dy, x + (r + 9) * dx, y + (r + 9) * dy,
-                        { color = gold, width = 3 })
+                        { color = sun, width = 3 })
                 end
-                disc(g, x, y, r, g:linear_gradient(0, y - r, 0, y + r, {{0, "#FFF6BD"}, {1, "#FFAE36"}}))
+                disc(g, x, y, r, g:linear_gradient(0, y - r, 0, y + r,
+                    {{0, icon_color("#FFF6BD")}, {1, icon_color("#FFAE36")}}))
             else
                 moon(g, x, y, r + 3)
                 disc(g, x + 10, y - 9, 2.5, ice)
@@ -126,20 +132,21 @@ local function icon(kind, day, size, key)
             if kind == "clear" then return end
         end
         local y = kind == "cloud" and 46 or kind == "overcast" and 42 or 36
-        local cloud = cloud_brushes[y] or g:linear_gradient(0, 8, 0, y + 8, {{0, color.primary}, {1, "#B4CFE5"}})
+        local cloud = cloud_brushes[y] or g:linear_gradient(0, 8, 0, y + 8,
+            {{0, icon_color(p.color.primary)}, {1, icon_color("#B4CFE5")}})
         cloud_brushes[y] = cloud
         disc(g, 18, y - 3, 12, cloud)
         disc(g, 34, y - 10, 17, cloud)
         disc(g, 49, y - 2, 11, cloud)
         g:rect(18, y - 5, 31, 14, { color = cloud })
         if kind == "storm" then
-            g:fill({{32, 37}, {23, 51}, {32, 51}, {28, 62}, {43, 45}, {35, 45}, {41, 37}}, { color = gold })
+            g:fill({{32, 37}, {23, 51}, {32, 51}, {28, 62}, {43, 45}, {35, 45}, {41, 37}}, { color = sun })
         elseif kind == "fog" then
             for i = 0, 1 do g:rect(10 + i * 8, 49 + i * 7, 36, 4, { corner = 2, color = ice }) end
         elseif kind == "snow" or kind == "rain" then
             for x = 20, 48, 14 do
                 if kind == "snow" then disc(g, x, x == 34 and 57 or 52, 3.5, ice)
-                else g:line(x, 48, x - 4, 59, { color = sky_blue, width = 4 }) end
+                else g:line(x, 48, x - 4, 59, { color = blue_icon, width = 4 }) end
             end
         end
     end, { key = key or "sky", frame = { w = size, h = size } })
@@ -728,26 +735,26 @@ local function location(place)
 end
 
 local function caption(value, tint)
-    return ui.text(value, { style = "caption", color = tint or ice })
+    return ui.text(value, { style = "caption", color = tint or C.text.secondary })
 end
 
 local function metric(value, tint)
-    return ui.text(value, { style = "metric", color = tint or color.primary, transition = "numeric" })
+    return ui.text(value, { style = "metric", color = value == "—" and C.text.tertiary or tint, transition = "numeric" })
 end
 
 local function temperature_range(d)
     local function row(label, value, tint)
-        return ui.hstack { frame = { w = "fill" }, caption(label, tint), ui.spacer(), metric(value or "—") }
+        return ui.hstack { frame = { w = "fill" }, caption(label, tint), ui.spacer(), metric(value or "—", tint) }
     end
     return ui.hstack { spacing = gap.inline, frame = { w = 78 },
         ui.vstack { spacing = gap.inline, frame = { w = "fill" },
             row("最高", d.high, gold), row("最低", d.low, sky_blue) },
         d.position and ui.canvas(8, 38, function(g)
             g:rect(2, 2, 4, 34, { corner = 2, color = g:linear_gradient(0, 0, 0, 38,
-                {{0, gold}, {0.5, ice}, {1, sky_blue}}) })
+                {{0, warm_line}, {0.5, C.adaptive("#D9F2FF", { usage = "series" })}, {1, cold_line}}) })
             local y = 34 - 30 * d.position
             disc(g, 4, y, 4, "#10243F")
-            disc(g, 4, y, 2.75, color.primary)
+            disc(g, 4, y, 2.75, C.fixed(p.color.primary))
         end, { key = "range", shrink = false }) or nil,
     }
 end
@@ -759,16 +766,16 @@ local function observations(d)
             ui.hstack { spacing = 4, ui.canvas(16, 14, draw), caption(name) },
             metric(value or "—") }
     end
-    local pen = { color = sky_blue, width = 1.4 }
+    local pen = { color = blue_icon, width = 1.4 }
     local function gauge(g)
         g:arc(8, 8, 5.8, 150, 240, pen)
         g:line(8, 9, 11, 5, pen)
-        disc(g, 8, 9, 1.5, sky_blue)
+        disc(g, 8, 9, 1.5, blue_icon)
     end
     return ui.zstack { key = "observations", frame = { w = "fill", h = 48 },
         ui.canvas(512, 48, function(g)
             g:rect(0, 0, 512, 48, { corner = 16, color = "#DBF2FF13" })
-            for x = 128, 384, 128 do g:line(x, 12, x, 36, { color = "#DBF2FF29", width = 1 }) end
+            for x = 128, 384, 128 do g:line(x, 12, x, 36, { color = C.divider, width = 1 }) end
         end, { frame = { w = "fill" } }),
         ui.hstack { frame = { w = "fill" },
             reading(d.wind or "风速", speed(d.speed), wind),
@@ -776,11 +783,11 @@ local function observations(d)
                 g:bezier({{8, 1}, {-6, 16}, {22, 16}, {8, 1}}, pen)
             end),
             d.aqi and reading("空气质量", ("AQI %.0f"):format(d.aqi), function(g)
-                for i = 1, 3 do g:rect(i * 4 - 1, 13 - 4 * i, 2, 4 * i, { corner = 1, color = sky_blue }) end
+                for i = 1, 3 do g:rect(i * 4 - 1, 13 - 4 * i, 2, 4 * i, { corner = 1, color = blue_icon }) end
             end) or reading("能见度", d.visibility and ("%.1f km"):format(d.visibility), function(g)
                 g:bezier({{1, 7}, {5, 1}, {11, 1}, {15, 7}}, pen)
                 g:bezier({{1, 7}, {5, 13}, {11, 13}, {15, 7}}, pen)
-                disc(g, 8, 7, 2, sky_blue)
+                disc(g, 8, 7, 2, blue_icon)
             end),
             reading(d.extra, d.extra_value, d.extra == "阵风" and wind or gauge) },
     }
@@ -800,10 +807,10 @@ local function trend(series, daily)
         local step = 420 / #series
         for i = 1, #series do
             local x = (i - 0.5) * step
-            g:line(x, 0, x, 36, { color = "#D9F2FF25", width = 1 })
+            g:line(x, 0, x, 36, { color = C.divider, width = 1 })
         end
         for _, field in ipairs(fields) do
-            local tint = field == "low" and sky_blue or gold
+            local tint = field == "low" and cold_line or warm_line
             local prev
             for i, item in ipairs(series) do
                 local t = item[field]
@@ -839,12 +846,12 @@ local function chart(d, daily)
         bottom[#bottom + 1] = ui.vstack { frame = frame, shrink = not header, spacing = 4,
             second and metric(second, sky_blue) or nil, last and caption(last) or nil }
     end
-    local weather = ui.text("天气", { style = "caption", color = ice, frame = { h = 26 } })
+    local weather = ui.text("天气", { style = "caption", color = C.text.secondary, frame = { h = 26 } })
     if daily then column("当地日期", weather, "最高气温", "最低气温", last_label)
     else column("当地时间", weather, "气温", chance and "降水概率", last_label) end
     for i, item in ipairs(series) do
         local sky = item.kind ~= "unknown" and icon(item.kind, item.day, 26, (daily and "day:" or "hour:") .. i)
-            or ui.text("—", { frame = { h = 26 } })
+            or ui.text("—", { color = C.text.tertiary, frame = { h = 26 } })
         local pop = item.chance and ("%.0f%%"):format(item.chance) or "—"
         local value = item.amount or item.speed
         local last
@@ -853,7 +860,7 @@ local function chart(d, daily)
         if daily then column(item.at, sky, degrees(item.high) or "—", degrees(item.low) or "—", last)
         else column(item.at, sky, degrees(item.temperature) or "—", chance and pop, last) end
     end
-    -- 窄屏末列比行标题窄，右侧多留空，保证首末行读数中心仍在圆角按钮内。
+    -- 窄屏末列比行标题窄，保留右侧留白和原有列宽。
     return ui.vstack { frame = { w = "fill" }, padding = { left = 12, right = 26 }, spacing = 4,
         ui.hstack(top), trend(series, daily), (daily or chance or last_label) and ui.hstack(bottom) or nil }
 end
@@ -877,13 +884,13 @@ local function details(d)
         local t = (minutes(d.at) - start) / duration
         arc = ui.canvas(512, 64, function(g)
             -- 两端对齐下方日出、日落列，亮点沿同一条二次贝塞尔曲线定位。
-            g:line(30, 56, 482, 56, { color = "#D9F2FF40", width = 1 })
-            g:bezier({{64, 56}, {256, -36}, {448, 56}}, { color = gold .. "B3", width = 2 })
-            for _, x in ipairs { 64, 448 } do disc(g, x, 56, 3, gold) end
+            g:line(30, 56, 482, 56, { color = C.divider, width = 1 })
+            g:bezier({{64, 56}, {256, -36}, {448, 56}}, { color = C.adaptive(warm .. "B3", { usage = "series" }), width = 2 })
+            for _, x in ipairs { 64, 448 } do disc(g, x, 56, 3, warm_line) end
             if t >= 0 and t <= 1 then
                 local x, y = 64 + 384 * t, 56 - 184 * t * (1 - t)
-                disc(g, x, y, 10, gold .. "44")
-                disc(g, x, y, 6, gold)
+                disc(g, x, y, 10, warm .. "44")
+                disc(g, x, y, 6, warm_line)
             end
         end, { key = "daylight", frame = { w = "fill" } })
     end
@@ -911,28 +918,28 @@ local function city_page(s, first)
         ui.hstack { spacing = gap.controls, padding = { x = gap.columns }, frame = { h = 24 },
             caption("切换城市"), ui.spacer(), caption(("%d–%d / %d"):format(first, last, #s.cities)),
             jump and ui.button(caption(edge and "下一组" or "上一组"), function() act:set { group_start = jump } end,
-                { key = "group:" .. jump, frame = { w = 56, h = 24 }, accent = "#FFFFFF55" }) or nil },
+                { key = "group:" .. jump, frame = { w = 56, h = 24 } }) or nil },
     }
     for i = first, last do
         local city, current = s.cities[i], i == s.index
         local last_report = cache[location(city)]
         local d = last_report and last_report.data
         local row = ui.hstack { spacing = gap.controls, padding = { x = 12 }, frame = { w = "fill" },
-            ui.symbol(current and "Check" or "Location", { size = 14, color = current and sky_blue or ice }),
+            ui.symbol(current and "Check" or "Location", { size = 14, color = current and sky_blue or nil }),
             ui.text(city.name, { style = "title", layout_priority = 1 }),
-            ui.text(city.region or "", { style = "caption", color = ice, frame = { w = "fill" } }),
+            ui.text(city.region or "", { style = "caption", color = C.text.secondary, frame = { w = "fill" } }),
             current and caption("当前", sky_blue) or d and caption("上次 " .. d.at .. " · " .. d.temperature) or nil }
         rows[#rows + 1] = ui.button(row, function() activate(s.cities, i) end, {
             key = "city:" .. city.id, accessible_name = "查看" .. city.name .. (city.region or "") .. "天气",
-            frame = { w = "fill", h = 52 }, accent = current and "#85D9FF80" or "#FFFFFF40" })
+            frame = { w = "fill", h = 52 }, selected = current, style = "plain" })
     end
     return ui.vstack(rows)
 end
 
 local function footnote(symbol, text, action, opts)
-    opts.frame, opts.accent = { h = 30 }, "#FFFFFF38"
+    opts.frame = { h = 30 }
     return ui.button(ui.hstack { spacing = gap.inline, padding = { x = gap.controls },
-        ui.symbol(symbol, { size = 12, color = ice }), caption(text) }, action, opts)
+        ui.symbol(symbol, { size = 12 }), caption(text) }, action, opts)
 end
 
 local function pages(s)
@@ -942,7 +949,7 @@ local function pages(s)
         act:set { details = not act.state.details }
     end, { key = (s.details and "forecast" or "details") .. revision,
         accessible_name = s.details and (s.daily and "查看未来6天预报" or "查看逐时预报") or "查看天气详情",
-        frame = { w = "fill", h = 146 }, accent = "#FFFFFF00" })
+        frame = { w = "fill", h = 146 }, style = "plain", coverage = "bounds" })
         or ui.zstack { frame = { w = "fill", h = 204 },
             ui.text(s.failed or "正在获取天气…") }
     local stamp = d and (s.failed and "上次 " .. d.at or d.at .. " 更新") or "重试"
@@ -1006,7 +1013,7 @@ local function view(s)
             break
         end
     end
-    local warning = s.failed and ui.symbol("Warning", { key = "stale", size = 14, color = color.warning }) or nil
+    local warning = s.failed and ui.symbol("Warning", { key = "stale", size = 14, color = C.warning }) or nil
     local badge = s.alert_tint and warnings.icon(s.alert_tint, 14) or warning
     local function sky(size)
         return d and icon(d.kind, d.day, size) or ui.symbol("Cloud", { key = "sky", size = size, color = sky_blue })
@@ -1039,8 +1046,8 @@ local function view(s)
                     s.signals and warnings.button(s) or nil },
                 ui.hstack { spacing = gap.controls,
                     d and ui.text(d.weather, { style = "subtitle", layout_priority = 1 }) or temperature("subtitle"),
-                    d and not warning and d.feels and metric("体感 " .. d.feels, ice) or nil,
-                    warning and ui.hstack { spacing = 4, warning, caption("更新失败", gold), shrink = false } or nil } },
+                    d and not warning and d.feels and metric("体感 " .. d.feels, C.text.secondary) or nil,
+                    warning and ui.hstack { spacing = 4, warning, caption("更新失败", C.warning), shrink = false } or nil } },
             trailing = d and temperature_range(d) or nil },
     }
 end

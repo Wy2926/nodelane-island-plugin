@@ -3,10 +3,10 @@
 @id          clock
 @name        系统时间
 @description 常驻显示系统时间，支持多种预设与自定义占位符模板；展开首页即见精雅阴阳月历与节气调休，翻页查看任意节日精确倒计时，节日当天自动切换主题皮肤
-@version     0.2.0
+@version     0.2.2
 @author      NodeLane
 @api         1
-@min_host    0.4.13
+@min_host    0.4.16
 @icon        clock.store/icon.png
 @tags        系统 生活 时间 日历 节日
 ==/IslandPlugin==
@@ -300,6 +300,7 @@ local skins = require "skins"
 local views = require "views"
 local prefs_ui = require "prefs"
 local p = require "island.presentation"
+local C = island.ui.color
 
 ffi.cdef [[
   typedef struct {
@@ -437,7 +438,7 @@ local function copy_and_notify(text, label)
     title = ok and ("已复制" .. label) or "复制失败，剪贴板正忙",
     subtitle = ok and fmt.clean_line(text, label) or nil,
   }
-  show_alert("feedback", "feedback", view_val, ok and p.color.positive or p.color.destructive)
+  show_alert("feedback", "feedback", view_val, ok and C.positive or C.destructive)
 end
 
 local function build_state(now_ts, dt)
@@ -581,7 +582,7 @@ local function maybe_fire_chime(snap, is_tick)
   if cfg.chime_quiet_night ~= false and (snap.hour >= 23 or snap.hour < 7) then
     return
   end
-  local accent = skins.accent(snap, cfg)
+  local accent = C.adaptive(skins.accent(snap, cfg))
   show_alert("chime", "chime", views.chime_alert_view(snap, accent), accent)
 end
 
@@ -604,7 +605,7 @@ refresh_all = function(is_tick)
       id = "clock",
       channel = "clock",
       priority = 55,
-      accent = accent,
+      accent = C.adaptive(accent),
       state = next_state,
       view = function(s) return views.activity_view(s, cfg, handlers, false) end,
     }
@@ -663,7 +664,7 @@ island.preview(function(request)
   local sample_dt = { year = 2026, month = 12, day = 19, hour = 15, min = 39, sec = 36 }
   local sample_snap = cal.snapshot(sample_dt)
   local events, focused, is_pinned = cal.upcoming_events(sample_snap, cfg, nil)
-  local accent = skins.accent(sample_snap, cfg)
+  local accent = C.adaptive(skins.accent(sample_snap, cfg))
 
   if request.kind == "activity" and request.channel == "clock" then
     local sample_state = {
@@ -698,7 +699,7 @@ island.preview(function(request)
         title = "已复制当前时间",
         subtitle = fmt.clean_line(copied, "2026-12-19 15:39:36"),
       },
-      accent = p.color.positive,
+      accent = C.positive,
     }
   end
 end)

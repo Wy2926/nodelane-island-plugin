@@ -48,4 +48,14 @@ assert(not row(0,{{0,2,3}}).parts)
 assert(not row(100,{}).parts)
 local previewbar=bar("sample",preview{channel="transfers"}.view.expanded)
 assert(#previewbar.ink>5)
+local divider=island.ui.color.divider
+-- 即使系列色不透明，活动细线上下仍应露出轨道。
+for _,y in ipairs{.1,.5,.9} do
+  assert(color_at(previewbar,.24,y)=="#62D9FF")
+  assert(color_at(previewbar,.29,y)==(y==.5 and "#62D9FF" or divider))
+  assert(color_at(previewbar,.40,y)==divider)
+end
+-- 第二段的写入边界落在一列内部，不能把整列当成已完成。
+local edge=(192+79)/1024
+assert(color_at(previewbar,edge-.0001,.1)=="#62D9FF" and color_at(previewbar,edge+.0001,.1)==divider)
 print("PASS  variable spans, inclusive ends, overlaps, 8 GB, subpixel coverage, moving spans and preview")

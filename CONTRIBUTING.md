@@ -50,10 +50,12 @@ Pop-Location
 
 - [`runtime`](qa/host/tests/runtime/)：设置更新、预览、交互、FFI、原生线程与随包模块。
 - [`preference_examples`](qa/host/tests/preference_examples.rs)：回放四个偏好示例的页面动作。
-- [`packages`](qa/host/tests/packages.rs)：校验示例 Header、发行配置与签名包一一对应、运行文件清单、Lua 和资源逐字节一致、初装、全部 Channel 预览和卸载。
+- [`packages`](qa/host/tests/packages.rs)：校验示例 Header、发行配置与签名包一一对应、运行文件清单、Lua 和资源逐字节一致、初装、全部 Channel 预览和卸载。另用 GPU 检查常驻态透明度与玻璃取样。
 - `plugin_*`、`lib_*`、`stdlib_libs`：各插件与模块的正常行为、失败与恢复。
 
 模块内处理异常，联测覆盖相应的错误、超时和恢复路径。新增插件验证加载、交互和卸载。
+
+[离线导出主题对比图](docs/guide/theming.md#验收)：将 `ISLAND_EXPORT_THEME_FRAMES` 设为专用输出目录的绝对路径，默认导出 `builtin`、`glass`、`light`、`dark` 四组，重跑会覆盖同名 PNG。可同时将 `ISLAND_EXPORT_THEME_PACKAGE` 设为本地签名 `.island` 文件的盘符绝对路径，按包内 `@id` 追加一组。联测会在临时目录冷启动主题，卸载后用快照渲染。**只用已确认可信的包**：验签不保证代码安全，`--offline` 只限制 Cargo 联网。
 
 ## 批量打包
 

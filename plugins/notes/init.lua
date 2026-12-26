@@ -3,10 +3,10 @@
 @id          notes
 @name        随手记
 @description 写便签、勾选待办，设置一次或每周提醒，把重要的一条钉在胶囊上
-@version     0.2.2
+@version     0.2.4
 @author      NodeLane
 @api         1
-@min_host    0.4.7
+@min_host    0.4.15
 @icon        notes.store/icon.png
 ==/IslandPlugin==
 
@@ -60,7 +60,8 @@ level = "banner"
 local ffi, bit = require "ffi", require "bit"
 local ui, cfg = island.ui, island.settings
 local p = require "island.presentation"
-local color, yellow = p.color, "#FFD60A"
+local color, yellow = p.color, ui.color.adaptive("#FFD60A")
+local alarm_tint = ui.color.adaptive("#FFD60A66", { usage = "fill" })
 -- 两代 Windows 图标字体都支持的斜图钉（空心 / 实心）和空心圆。
 local pin_outline, pin_filled, circle = "\u{E840}", "\u{E842}", "\u{EA3A}"
 
@@ -164,7 +165,7 @@ local function open()
       FROM notes ORDER BY id DESC]])
 end
 
-local act, items, edit, undo, undo_timer, retry
+local act, items, edit, undo, undo_timer, retry, copy
 local history, offset, page, serial = false, 0, 1, 0
 local expanded = false
 local refresh, picker, timer
@@ -353,7 +354,7 @@ local function pin_button(item)
   return ui.button(mark, function() pin(item) end, {
     key = (item.pin and "unpin:" or "pin:") .. item.key,
     accessible_name = (item.pin and "取消置顶 " or "置顶 ") .. title(item),
-    frame = { w = 32, h = 32 }, shrink = false, accent = item.pin and yellow or "#FFFFFF24" })
+    frame = { w = 32, h = 32 }, shrink = false, accent = item.pin and yellow or nil })
 end
 
 local function undo_button(item)
@@ -458,7 +459,7 @@ local function bell(item, placement)
   end
   return ui.button(child, function() start_alarm(item) end, {
     key = "alarm:" .. item.key, frame = header and { w = 64, h = 44 } or { min_w = r and 78 or 32, h = 32 },
-    shrink = false, accessible_name = label, accent = r and "#FFD60A66" or nil,
+    shrink = false, accessible_name = label, accent = r and alarm_tint or nil,
   })
 end
 
@@ -492,7 +493,7 @@ local function schedule(s)
     if item.id then save(item) else refresh() end
   end
   local function day(label, value, selected)
-    return ui.button(ui.text(label, { color = selected and yellow or color.secondary }), function()
+    return ui.button(ui.text(label), function()
       -- 取消最后一个星期直接回到「仅下次」，不和关闭提醒混用。
       r.days, r.quick = value == 0 and 0 or bit.bxor(r.days, value), nil
       refresh()
@@ -515,7 +516,7 @@ local function schedule(s)
         r.days = opt[2]
       end
       refresh()
-    end, { key = "preset:" .. opt[1], accent = "#FFFFFF45", frame = { w = "fill", h = 32 } })
+    end, { key = "preset:" .. opt[1], frame = { w = "fill", h = 32 } })
   end
   local function target()
     local now = os.time()
@@ -552,11 +553,19 @@ local function add_button()
       on_long_press = function() new(cfg.default_kind ~= "todo") end })
 end
 
--- 原生编辑框覆盖正文并自带黑底，焦点框画在 L / XL 正文区域之外，不挤占输入空间。
+-- 只描正文外沿，让编辑框和留白沿用宿主底色；圆弧中心与原有 15 DIP 圆角对齐。
 local function focus_ring(w, h, y)
   return ui.canvas(w, h, function(g)
-    g:rect(12, y, w - 24, h - y - 10, { corner = 15, color = "#FFD60ACC" })
-    g:rect(13.5, y + 1.5, w - 27, h - y - 13, { corner = 13.5, color = "#000000" })
+    local stroke = { width = 1.5, color = ui.color.focus }
+    local left, right, top, bottom, r = 27, w - 27, y + 15, h - 25, 15 - stroke.width / 2
+    g:line(left, top - r, right, top - r, stroke)
+    g:arc(right, top, r, -90, 90, stroke)
+    g:line(right + r, top, right + r, bottom, stroke)
+    g:arc(right, bottom, r, 0, 90, stroke)
+    g:line(right, bottom + r, left, bottom + r, stroke)
+    g:arc(left, bottom, r, 90, 90, stroke)
+    g:line(left - r, bottom, left - r, top, stroke)
+    g:arc(left, top, r, 180, 90, stroke)
   end)
 end
 local ring_l, ring_xl = focus_ring(380, 204, 80), focus_ring(480, 260, 90)
@@ -564,7 +573,7 @@ local ring_l, ring_xl = focus_ring(380, 204, 80), focus_ring(480, 260, 90)
 local function editor(s)
   local item, empty = s.edit, #s.rows == 0 and not s.edit.id
   local wide = item.alarm or item.large
-  local focused = s.focused == item.key
+  local focused = s.focused and s.focused.item == item
   local leading
   if empty and s.undo then
     leading = undo_button(s.undo)
@@ -599,15 +608,33 @@ local function editor(s)
     bottom = ui.text_editor(item.text, {
       key = "body:" .. item.key, placeholder = item.todo and "写一条待办…" or "记一笔…",
       autofocus = empty,
-      on_focus = function() act:set { focused = item.key } end,
+      -- 同一文档重开可能先取到旧帧，后续刷新不会替换原生编辑框的入场正文。
+      on_focus = function(text) act:set { focused = { item = item, text = text } } end,
       on_blur = function() act:set { focused = false } end,
       on_commit = function(text)
+        -- 入场值只用一次，不依赖后续 Blur 清理。
+        local initial = focused and s.focused.text
+        if focused then s.focused.text = nil end
+        local saved = item.text
+        if initial ~= saved then
+          -- 旧库的硬换行按编辑框规则比较，不能因 CRLF 等差异误报冲突。
+          saved = saved:gsub("\r\n?", "\n"):gsub("[\v\f]", "\n")
+              :gsub("\u{85}", "\n"):gsub("\u{2028}", "\n"):gsub("\u{2029}", "\n")
+        end
         -- 仅显式删除能移除原条目；清空后失焦不能误删。
-        if not text:gsub("　", " "):find("%S") then refresh(); return end
+        if text == initial or text == saved or not text:gsub("　", " "):find("%S") then refresh(); return end
+        -- 积压也可能丢失 Focus。无法核对起点时只另存正文，不沿用原 ID、图钉或提醒。
+        if item.id and initial ~= saved then
+          edit, copy = nil, draft(false)
+          -- 提示页保持原档位，避免正文下方的指针因缩档落到岛外而触发收起。
+          copy.text, copy.large = text, wide and true
+          save(copy)
+          return
+        end
         item.text = text
         save(item)
       end,
-      -- Ctrl+Enter 确认后回列表。失焦仅保存，按钮回调仍命中原文档。
+      -- 正常确认回列表，失焦后仍可点原按钮。另存或写失败时旧框已离场。
       on_submit = function() if item.id then back() end end,
     }),
   }
@@ -625,9 +652,9 @@ local function row(item, header, archived)
   if item.todo then
     mark = icon(done and "Check" or circle, (done and "恢复 " or "完成 ") .. label,
       (done and "restore:" or "done:") .. item.key, function() toggle_done(item) end,
-      done and color.positive or color.secondary, done and color.positive or "#FFFFFF24")
+      done and ui.color.positive or color.secondary, done and ui.color.positive or nil)
   else
-    mark = icon("Edit", "编辑 " .. label, "edit:" .. item.key, select_item, yellow, "#FFFFFF24")
+    mark = icon("Edit", "编辑 " .. label, "edit:" .. item.key, select_item, yellow)
   end
   local summary = header and item.text:match("^%s*%S[^\n]*\n%s*(%S[^\r\n]*)")
   local words = ui.vstack { align = "start", spacing = 2, frame = { w = "fill" },
@@ -636,7 +663,7 @@ local function row(item, header, archived)
     summary and ui.text(summary, { style = "subtitle", color = color.secondary }) or nil }
   local text = ui.button(words, select_item, { key = "open:" .. item.key, accessible_name = "打开 " .. label,
     on_long_press = item.done == 0 and function() start_alarm(item) end or nil,
-    frame = { w = "fill", min_w = 48, h = header and 48 or 32 }, accent = "#FFFFFF14" })
+    frame = { w = "fill", min_w = 48, h = header and 48 or 32 }, style = "plain" })
   local action = archived and icon("Delete", "删除 " .. label, "delete:" .. item.key, function() remove(item) end)
     or item.done == 0 and pin_button(item) or nil
   local time = item.alarm and item.done == 0 and bell(item, header and "header" or "row") or nil
@@ -677,10 +704,22 @@ local function pages(s, head)
 end
 
 local cover = ui.symbol("Edit", { key = "pencil", size = 22, color = yellow,
-  badge = "#FFD60A24", frame = { w = 44, h = 44 } })
+  badge = ui.color.adaptive("#FFD60A24", { usage = "fill" }), frame = { w = 44, h = 44 } })
 
 local function board(s)
   local rows = s.rows
+  -- 写失败仍由重试页接管。成功后只保留新入口，旧框的确认、删除和「＋」都不能续接。
+  if s.copy then
+    return {
+      size = s.copy.large and "xl" or "l", leading = cover, center = p.titles("改动已另存为便签", "原记录已保留"),
+      trailing = ui.button(ui.text("查看", { color = yellow }), function()
+        home()
+        edit, copy = s.copy, nil
+        refresh()
+      end, { key = "copy:" .. s.copy.key, frame = { w = 60, h = 32 }, accent = yellow }),
+      bottom = ui.scroll_text(s.copy.text, { key = "body:" .. s.copy.key, style = "subtitle" }),
+    }
+  end
   if s.picker then return schedule(s) end
   if s.edit then return editor(s) end
   local head = s.fixed and rows[1]
@@ -755,7 +794,7 @@ local function state()
   if offset >= #rows - (fixed and 1 or 0) then offset, page = 0, 1 end
   arm(first)
   local s = { rows = rows, count = count, pending = pending, pinned = pinned or false, fixed = fixed,
-    picker = picker or false,
+    picker = picker or false, copy = copy or false,
     edit = edit or false, history = history, group = offset, page = page, undo = undo or false,
     completed = completed or false }
   -- 正文离场后宿主会丢弃旧文档的失焦事件；重开同一条时不能沿用上次焦点。

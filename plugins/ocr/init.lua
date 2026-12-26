@@ -3,10 +3,10 @@
 @id          ocr
 @name        截图识别
 @description 框选屏幕，用本机 PP-OCRv6 识别文字并自动复制到剪贴板。
-@version     0.1.5
+@version     0.1.6
 @author      NodeLane
 @api         1
-@min_host    0.4.10
+@min_host    0.4.15
 @tags        效率 OCR
 @icon        ocr.store/icon.png
 ==/IslandPlugin==

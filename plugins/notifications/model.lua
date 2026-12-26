@@ -1,14 +1,15 @@
 -- 共享运行时状态、Unicode/控制字符清洗、应用名称与图标缓存及视觉构件。
 local apps = require "island.apps"
 local p = require "island.presentation"
-local ui = island.ui
+local ui, C = island.ui, island.ui.color
 
 local M = {}
 
+local blue, mint = "#64B5FF", "#58E1C2"
 M.color = p.color
-M.blue = "#64B5FF"
-M.mint = "#58E1C2"
-M.amber = "#FFB340"
+M.blue = C.adaptive(blue)
+M.mint = C.adaptive(mint)
+M.amber = C.adaptive("#FFB340")
 
 M.MAX_PENDING = 32
 M.MAX_APP_ICONS = 48
@@ -44,7 +45,7 @@ M.prefs_config = nil
 M.on_publish = function() end
 M.on_refresh_alerts_for_source = function(_) end
 
-local palette = { "#64B5FF", "#58E1C2", "#A78BFA", "#FF9F43", "#FF6B8A", "#4ADE80" }
+local palette = { blue, mint, "#A78BFA", "#FF9F43", "#FF6B8A", "#4ADE80" }
 
 local unicode_spaces = {
   "\u{85}", "\u{a0}", "\u{1680}", "\u{2000}", "\u{2001}", "\u{2002}", "\u{2003}",
@@ -224,8 +225,6 @@ function M.ensure_app_resolved(source, provided_name)
 end
 
 function M.row_visuals(row)
-  local tint = row.code and M.mint or source_tint(row.source)
-  local sym = source_symbol(row.source, row.app_label)
   local app_src = M.app_icons[row.source]
   local avatar_src = (M.cfg.content or "full") == "full" and row.avatar_src or nil
 
@@ -239,11 +238,15 @@ function M.row_visuals(row)
     list = ui.image(app_src, { size = 30, corner = 7, fit = "cover" })
     large = ui.image(app_src, { size = 48, corner = 11, fit = "cover" })
   else
+    local sym = source_symbol(row.source, row.app_label)
+    -- 徽标底色的透明度只拼在原色上，前景按图标用途适配。
+    local seed = row.code and mint or source_tint(row.source)
+    local tint = C.adaptive(seed)
     small = ui.symbol(sym, { size = 16, color = tint })
-    list = ui.symbol(sym, { size = 16, color = tint, badge = tint .. "30", frame = { w = 30, h = 30 } })
+    list = ui.symbol(sym, { size = 16, color = tint, badge = seed .. "30", frame = { w = 30, h = 30 } })
     large = p.badge(sym, tint)
   end
-  return { small = small, list = list, large = large, tint = tint, sym = sym }
+  return { small = small, list = list, large = large }
 end
 
 local mention_patterns = { "%[有人@我%]", "%[@我%]", "@所有人", "@全体成员" }

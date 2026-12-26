@@ -202,12 +202,9 @@ fn main_button_starts_capture_and_cancel_ignores_late_results() {
     let (_f, mut host) = open();
     let ready = step(&host, "0");
     let main = activity(&ready);
-    press(
-        &host,
-        Owner::Activity(main.id.clone()),
-        &compact(&main.views, None),
-        "trigger",
-    );
+    let view = compact(&main.views, None);
+    assert!(matches!(&inbox::button(&view, "trigger").paint, Paint::Button(b) if b.plain));
+    press(&host, Owner::Activity(main.id.clone()), &view, "trigger");
     let scan = step(&host, "lines");
     let pending = activity(&scan);
     assert_eq!(pending.id, main.id);

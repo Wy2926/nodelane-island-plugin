@@ -3,10 +3,10 @@
 @id          mail
 @name        邮箱
 @description 合并多个 IMAP 邮箱，支持 Gmail 分类收信、未读与验证码过滤、一键复制验证码、同步已读及 SMTP 发信、回复与转发
-@version     0.1.20
+@version     0.1.23
 @author      NodeLane
 @api         1
-@min_host    0.4.7
+@min_host    0.4.15
 @icon        mail.store/icon.png
 @tags        消息 效率 邮箱 Gmail
 ==/IslandPlugin==
@@ -28,7 +28,8 @@ feedback = { kind = "alert", label = "复制结果", level = "peek" }
 -- 内置服务图标采用服务商官方图标；授权码与应用专用密码仅保存在 Windows 凭据库。
 local mail, clipboard = require "island.mail", require "island.clipboard"
 local ui, p = island.ui, require "island.presentation"
-local color, blue, mint = p.color, "#64B5FF", "#58E1C2"
+local color, ink = p.color, "#64B5FF"
+local blue, mint = ui.color.adaptive(ink), ui.color.adaptive("#58E1C2")
 local providers = {
     qq = {
         name = "QQ 邮箱", imap = "imap.qq.com", smtp = "smtp.qq.com", smtp_port = 465, smtp_tls = "tls",
@@ -163,12 +164,12 @@ end
 -- 白底图标只用于插件列表。岛内按天气插件的 64×64 画布绘制透明信封。
 local function envelope(size)
     return ui.canvas(64, 64, function(g)
-        local paper = g:linear_gradient(0, 6, 0, 42, {{0, color.primary}, {1, "#C0E3FF"}})
+        local paper = g:linear_gradient(0, 6, 0, 42, {{0, "#FFFFFF"}, {1, "#C0E3FF"}})
         local fold = g:linear_gradient(0, 36, 0, 58, {{0, "#90E4FF"}, {1, "#429BFF"}})
         g:fill({{3, 24}, {32, 8}, {61, 24}, {61, 40}, {3, 40}}, { color = "#236DD3" })
         g:rect(11, 6, 42, 38, { corner = 5, color = paper })
-        g:rect(18, 15, 28, 4, { corner = 2, color = blue })
-        g:rect(18, 23, 18, 4, { corner = 2, color = blue })
+        g:rect(18, 15, 28, 4, { corner = 2, color = ink })
+        g:rect(18, 23, 18, 4, { corner = 2, color = ink })
         g:rect(3, 44, 58, 14, { corner = 7, color = fold })
         g:fill({{3, 24}, {32, 43}, {61, 24}, {61, 51}, {3, 51}}, { color = "#318AFA" })
         -- 前折面伸入同色圆角底边，避免缩放时露出抗锯齿接缝。
@@ -176,6 +177,12 @@ local function envelope(size)
     end, { frame = { w = size, h = size } })
 end
 
+-- 未读点压在原图上，用红色底面配套的前景描内环，保留直径 6 DIP 的实心圆。
+local unread_dot = ui.zstack { surface = "destructive", frame = { w = 10, h = 10 },
+    ui.canvas(10, 10, function(g)
+        g:arc(5, 5, 4, 0, 360, { width = 2, color = ui.color.text.primary })
+    end),
+}
 local images = {}
 local function logo(provider, size, unread, key)
     -- 只有内置服务能选取包内图片，网易两种域名共用官方图标。
@@ -188,7 +195,7 @@ local function logo(provider, size, unread, key)
             size = size, corner = 0, fit = "contain" })
     end
     return ui.zstack { key = key, align = "end", frame = { w = "fit" }, shrink = false, images[id],
-        unread and ui.progress(1, { color = color.destructive, frame = { w = 8, h = 8 } }) or nil }
+        unread and unread_dot or nil }
 end
 
 local function login(a)
@@ -338,10 +345,13 @@ local function forward_draft(row)
         .. "\n时间: " .. date .. "\n主题: " .. (row.subject or "")
         .. "\n收件人: " .. (recipient ~= "" and recipient or row.account.email) .. "\n\n"
     if not start_island_draft then return end
+    -- 与编辑框一样把原信中的硬换行统一为 LF，避免正常转发被误判为旧稿。
+    local body = ("\n\n" .. header .. (row.body or "")):gsub("\r\n?", "\n"):gsub("[\v\f]", "\n")
+        :gsub("\u{85}", "\n"):gsub("\u{2028}", "\n"):gsub("\u{2029}", "\n")
     start_island_draft {
         kind = "forward", account = row.account and row.account.id or "",
         to = "", subject = prefixed(row.subject, "Fwd"),
-        body = "\n\n" .. header .. (row.body or ""),
+        body = body,
     }
 end
 
@@ -1000,9 +1010,14 @@ end }
 
 local boxes, scope, alerts = {}, 0, {}
 local act, timer, current, unread_only
+local inbox_expanded, sent_notice
 local island_draft, island_serial = nil, 0
 local draft_close, draft_send, start_new_mail
 local publish, refresh, start
+
+local function clear_sent()
+    if sent_notice then sent_notice.timer:cancel(); sent_notice = nil end
+end
 
 local function box_of(row)
     for _, box in ipairs(boxes) do
@@ -1103,6 +1118,7 @@ local function feedback(ok)
 end
 
 local function copy(row)
+    clear_sent()
     local ok, written = pcall(clipboard.write, row.code)
     local copied = ok and written
     if copied then read(row) end
@@ -1144,6 +1160,7 @@ local function banner(row)
 end
 
 local function notify(row)
+    clear_sent()
     local kind = row.code and "code" or "newmail"
     dismiss(kind)
     local entry = { key = row.key }
@@ -1164,6 +1181,7 @@ end
 
 local function list(s)
     local pages = { key = "mail:" .. s.scope }
+    if s.sent then pages.on_change = function() clear_sent(); publish() end end
     for i = 1, math.min(#s.rows, 16), 2 do
         local page = { key = "page:" .. i, spacing = 8, frame = { w = "fill" } }
         for j = i, math.min(i + 1, #s.rows) do
@@ -1183,7 +1201,7 @@ local function list(s)
                     read(row)
                     current = row
                     publish()
-                end, { key = "open:" .. row.key, frame = { w = "fill", h = 46 },
+                end, { key = "open:" .. row.key, style = "plain", frame = { w = "fill", h = 46 },
                     accessible_name = (flagged(row) and "未读，" or "") .. "阅读 " .. row.sender .. "，" .. row.subject }),
                 code_button(row),
                 dismiss_button(row),
@@ -1201,7 +1219,7 @@ end
 
 -- XL 的正文从 y=100 开始；阅读和写信共用一条分隔线，正文占满可用宽度。
 local mail_divider = ui.canvas(480, 260, function(g)
-    g:rect(24, 92, 432, 1, { color = "#FFFFFF22" })
+    g:rect(24, 92, 432, 1, { color = ui.color.divider })
 end)
 
 -- 手动配置的地址可能包含硬换行，宿主只接受单行滚动。
@@ -1211,10 +1229,18 @@ end
 
 local draft_labels = { to = "收件人", cc = "抄送", bcc = "密送", subject = "主题", body = "正文" }
 
+-- 同一编辑框保留原生选区和撤销栈；发送动作只对应这一版内容。序号跨草稿递增，Key 不含信件内容。
+local function revise(d, new_document)
+    island_serial = island_serial + 1
+    d.revision = island_serial
+    if new_document then d.serial, d.entry = island_serial, nil end
+end
+
 local function select_field(d, field)
     return function()
         if island_draft ~= d or d.sending or d.field == field then return end
         d.field = field
+        revise(d, true)
         publish()
     end
 end
@@ -1226,26 +1252,48 @@ local function draft_row(d, field)
     local title = ui.button(ui.hstack { frame = { w = "fill" },
         ui.text(label, { color = active and blue or color.secondary, frame = { w = "fill" } }),
         ui.symbol("Edit", { size = 12, color = active and blue or color.tertiary }),
-    }, activate, { key = "draft-label-" .. field, accessible_name = "编辑" .. label, accent = "#FFFFFF00",
+    }, activate, { key = "draft-label-" .. field, accessible_name = "编辑" .. label, style = "plain",
         disabled = d.sending, frame = { w = "fill", h = 22 } })
     local empty = value == ""
     if empty then value = "未填写" end
     local content = ui.button(ui.text(value, {
         frame = { w = "fill" }, padding = { x = 9 }, truncate = "middle", transition = "none",
-        color = empty and color.secondary or color.primary,
+        color = empty and not active and color.secondary or nil,
     }), activate, { key = "draft-field-" .. field, accessible_name = label .. "：" .. value,
-        disabled = d.sending, selected = active, accent = active and blue or "#FFFFFF38", frame = { w = "fill", h = 22 } })
+        disabled = d.sending, selected = active, accent = active and blue or nil, frame = { w = "fill", h = 22 } })
     return title, content
 end
 
 local function cc_button(d, field)
     local active, label, value = d.field == field, draft_labels[field], d[field]
     return ui.button(ui.hstack { spacing = 2,
-        ui.text(label, { style = "caption", color = active and blue or color.secondary }),
-        value ~= "" and ui.symbol("Check", { size = 10, color = blue }) or nil,
-    }, select_field(d, field), { key = "draft-field-" .. field, selected = active, accent = active and blue or "#FFFFFF76",
+        ui.text(label, { style = "caption", color = not active and color.secondary or nil }),
+        value ~= "" and ui.symbol("Check", { size = 10, color = not active and blue or nil }) or nil,
+    }, select_field(d, field), { key = "draft-field-" .. field, selected = active, accent = active and blue or nil,
         disabled = d.sending, frame = { w = 42, h = 22 }, shrink = false,
         accessible_name = label .. (value ~= "" and ("：" .. value) or "") })
+end
+
+-- 丢失入场通知时，原稿和新输入分开保留。结束编辑后只能查看和选择，选用任何一版都不发送。
+local function review_input(d)
+    if not d.review then return ui.text("结束编辑后，请核对" .. draft_labels[d.field]) end
+    local other = d.review == "原稿" and "新输入" or "原稿"
+    return ui.vstack { spacing = 6,
+        ui.text(draft_labels[d.field] .. "已更新，请核对后再发送", { color = color.warning }),
+        ui.hstack { spacing = 8,
+            ui.button(ui.text("查看" .. other), function()
+                d.review = other
+                revise(d, true)
+                publish()
+            end, { key = "draft-compare:" .. d.revision, frame = { w = 100, h = 30 } }),
+            ui.button(ui.text("保留" .. d.review), function()
+                if d.review == "新输入" then d[d.field] = d.pending end
+                d.pending, d.review, d.error = nil, nil, nil
+                revise(d, true)
+                publish()
+            end, { key = "draft-keep:" .. d.revision, frame = { w = 100, h = 30 } }),
+        },
+    }
 end
 
 local function draft_view(d)
@@ -1255,52 +1303,110 @@ local function draft_view(d)
     local icon = logo(provider, 22, nil, "mail")
     local kind = d.kind == "reply" and "回复邮件" or d.kind == "forward" and "转发邮件" or "写邮件"
     local title = ui.text(kind, { key = "draft-title", style = "metric", frame = { h = 18 } })
-    local field = d.field
+    local field, document, revision = d.field, d.serial, d.revision
     local multiline = field == "body"
     -- 地址确认后只补空主题；回复或转发已有主题时直接回到正文。
     local next_field = field ~= "subject" and trim(d.subject) == "" and "subject" or "body"
     local placeholder = multiline and (d.kind == "reply" and "点击这里写下回复…" or "点击这里输入正文…")
         or field == "subject" and "点击输入邮件主题" or "点击输入" .. draft_labels[field] .. "邮箱，多个地址用逗号或分号分隔"
-    local function sync(text)
-        if island_draft ~= d or d.sending or (d[field] == text and not d.error) then return end
-        -- 同一 Key 刷新保留原生选区；正文不出现在头部，输入时无需逐字重排。
-        local redraw = not multiline or d.error
-        d[field], d.error = text, nil
-        if redraw then publish() end
+    local function editable()
+        return island_draft == d and d.serial == document and not d.sending and not d.review
     end
-    local editor = ui.text_editor(d[field], {
-        key = "mail-draft:" .. d.serial .. ":" .. field,
+    local function send()
+        -- 若发布失败，宿主仍保留上一份快照和动作；该动作也不能读取新稿发送。
+        if island_draft == d and d.revision == revision then draft_send() end
+    end
+    local function unverified(text, finished)
+        -- 同 Key 收齐最后一次采样再换文档，否则第一次 Change 就会截断后续输入。
+        d.pending = text
+        if finished then d.review = "新输入" end
+        revise(d, finished)
+        publish()
+    end
+    local function matches_draft(text)
+        if not editable() then return false end
+        if d.pending then return unverified(text, true) end
+        if text == d[field] then return true end
+        -- 重开可能早于失焦快照。换掉编辑框和发送按钮的 Key，作废旧输入及同批点击。
+        revise(d, true)
+        d.error = draft_labels[field] .. "已更新，请核对后再发送"
+        publish()
+        return false
+    end
+    local function update(text, finished)
+        if not editable() then return end
+        -- 新文档仅有一个可能的起点。发过不同版本后，必须有本轮匹配的 Focus 才能覆盖。
+        if not d.entry and d.serial ~= d.revision then return unverified(text, finished) end
+        if text == d[field] and not finished then return end
+        if finished then d.entry = nil else d.entry = d.entry or d[field] end
+        -- 已同步的 Change 和同值 Commit 共用发送动作，允许按下到松手之间收到提交快照。
+        if d[field] ~= text then
+            d[field], d.error = text, nil
+            revise(d)
+        end
+        publish()
+    end
+    local value = d.review == "原稿" and d[field] or d.pending or d[field]
+    local editor = ui.text_editor(value, {
+        key = "mail-draft:" .. document .. ":" .. field,
         multiline = multiline,
         max_length = multiline and 32767 or 4096,
         enter_behavior = multiline and "newline" or "submit",
-        autofocus = true, readonly = d.sending == true,
-        placeholder = placeholder,
-        on_change = sync, on_commit = sync,
+        autofocus = not d.review, readonly = d.sending or d.review ~= nil,
+        placeholder = d.review and "（空白）" or placeholder,
+        on_focus = function(text)
+            -- 上轮若只收到中途采样，新入场值不能覆盖待核对的输入。
+            if not matches_draft(d.pending or text) then return end
+            d.entry = text
+            publish()
+        end,
+        on_blur = function(text)
+            if not matches_draft(text) or not d.entry then return end
+            d.entry = nil
+            publish()
+        end,
+        on_change = function(text) update(text, false) end,
+        on_commit = function(text) update(text, true) end,
         -- Esc 会回传进入编辑前的值。只允许撤销单行字段，正文失焦时仍保留输入。
-        on_cancel = not multiline and sync or nil,
+        on_cancel = not multiline and function(text)
+            if not editable() then return end
+            if text == d.entry then return update(text, true) end
+            d.pending = nil
+            if matches_draft(text) then publish() end
+        end or nil,
         on_submit = function(text)
-            if island_draft ~= d or d.sending then return end
-            d[field] = text
+            -- 改动会先提交；未改动的确认只能核对，不能覆盖已接受的草稿。
+            if not matches_draft(text) then return end
             if multiline then
-                draft_send()
+                send()
             else
                 d.error, d.field = nil, next_field
+                revise(d, true)
                 publish()
             end
         end,
     })
+    if d.pending then
+        return {
+            active = true, minimal = icon, compact = { leading = icon, trailing = title },
+            expanded = { size = "xl", background = mail_divider, bottom = editor,
+                leading = ui.text(d.review or "新输入", { style = "title" }), center = review_input(d) },
+        }
+    end
     local to_label, to = draft_row(d, "to")
     local subject_label, subject = draft_row(d, "subject")
     -- 左、中两栏共享 18 + 22 + 22 的行高和两个 1 DIP 间距。
     local leading = ui.vstack { align = "start", spacing = 1, frame = { w = "fill" }, title, to_label, subject_label }
+    local prompt = (d.entry and "编辑" or "点下方编辑") .. draft_labels[field]
     local hint = multiline and "Ctrl+Enter 发送" or "Enter → " .. draft_labels[next_field]
+    if not d.entry and revision ~= document then hint = "已更新，核对后发送" end
     local center = ui.vstack { frame = { w = "fill" }, spacing = 1,
         ui.hstack { spacing = 10, padding = { left = 9 }, frame = { w = "fill", h = 18 },
             ui.hstack { spacing = 5, frame = { w = "fill" },
                 logo(provider, 16, nil, "mail"),
                 ui.text(sender, { style = "caption", color = color.secondary, truncate = "middle", scroll = email_scroll(sender) }),
             },
-            ui.text(d.error or (d.sending and "正在发送…" or "编辑" .. draft_labels[field]),
+            ui.text(d.error or (d.sending and "正在发送…" or prompt),
                 { style = "caption", color = d.error and color.warning or blue, frame = { max_w = 170 },
                     shrink = false, scroll = { mode = "bounce" } }),
             not d.error and not d.sending and ui.text(hint, { style = "caption", color = color.secondary, shrink = false }) or nil,
@@ -1316,11 +1422,15 @@ local function draft_view(d)
         },
     }
     local trailing = ui.vstack { align = "end", spacing = 10,
-        ui.button(ui.symbol("Dismiss", { size = 13 }), draft_close, { key = "draft-close", accessible_name = "取消写信",
-            disabled = d.sending, frame = { w = 24, h = 24 } }),
-        ui.button(ui.hstack { spacing = 5, ui.symbol("\u{E724}", { size = 15, color = blue }), ui.text("发送") },
-            draft_send, { key = "draft-send", accent = blue, loading = d.sending, accessible_name = "发送邮件",
-                disabled = d.sending, frame = { w = 64, h = 30 } }),
+        ui.button(ui.symbol("Dismiss", { key = "draft-close-icon", size = 13 }), draft_close,
+            { key = "draft-close:" .. document, accessible_name = "取消写信", disabled = d.sending, frame = { w = 24, h = 24 } }),
+        -- 只替换动作，底面和图文保留身份，避免连续输入时闪烁。悬停、按压和忙碌反馈由按钮负责。
+        ui.zstack { key = "draft-send-base", surface = "neutral",
+            ui.button(ui.hstack { key = "draft-send-face", spacing = 5,
+                ui.symbol("\u{E724}", { size = 15, color = blue }), ui.text("发送"),
+            }, send, { key = "draft-send:" .. revision, style = "plain", accent = blue,
+                loading = d.sending, accessible_name = "发送邮件", disabled = d.sending, frame = { w = 64, h = 30 } }),
+        },
     }
     return {
         active = true,
@@ -1336,6 +1446,9 @@ end
 local function view(s)
     if island_draft then return draft_view(island_draft) end
     local icon = logo(s.provider, 22, s.unread, "mail")
+    -- 复用状态行的 Key，让宿主迁移同一份回执；重开时由列表状态接替，不等呈现回调。
+    local label = s.sent and ui.text("邮件已发送", { key = "sub", style = "caption", color = ui.color.positive, shrink = false })
+    local sent = s.sent == "expanded" and label
     local expanded
     local row = s.current
     if row then
@@ -1354,7 +1467,7 @@ local function view(s)
                 ui.hstack { frame = { w = "fill", h = 28 }, spacing = 8,
                     ui.text(row.subject, { style = "title", frame = { w = "fill" }, scroll = { mode = "bounce" } }),
                     code_button(row, 28),
-                    ui.text(stamp(row), { style = "caption", color = color.secondary, shrink = false }),
+                    sent or ui.text(stamp(row), { style = "caption", color = color.secondary, shrink = false }),
                 },
                 ui.hstack { frame = { w = "fill" }, spacing = 4,
                     ui.vstack { frame = { w = "fill" }, align = "start", spacing = 2,
@@ -1382,7 +1495,7 @@ local function view(s)
             ui.vstack { frame = { w = "fill", min_w = 48 }, align = "start", spacing = 2,
                 ui.text(s.title, { key = "title", style = s.provider and "label" or "title",
                     truncate = "middle", scroll = email_scroll(s.title) }),
-                ui.text(s.status, { key = "sub", style = "caption", color = color.secondary, scroll = { mode = "bounce" } }),
+                sent or ui.text(s.status, { key = "sub", style = "caption", color = color.secondary, scroll = { mode = "bounce" } }),
             },
         }
         if s.multiple then
@@ -1403,13 +1516,23 @@ local function view(s)
         expanded = { size = bottom and "l" or "s", leading = logo(s.provider, 44, s.unread, "mail"),
             center = ui.hstack(header), trailing = trailing, bottom = bottom }
     end
-    return { active = s.unread, minimal = icon, compact = { leading = icon, vertical = icon }, expanded = expanded }
+    local narrow = label and ui.zstack { key = "mail", align = "end",
+        ui.symbol("Check", { key = "sub", size = 22, color = ui.color.positive }), s.unread and unread_dot or nil } or icon
+    return { active = s.unread or label ~= nil, minimal = narrow,
+        compact = { leading = icon, trailing = label, vertical = narrow }, expanded = expanded }
 end
 
 function publish()
+    -- 同页刷新保留回执；切换邮箱或页面、另写一封时立即清除。
+    if sent_notice and (island_draft or sent_notice.current ~= current or sent_notice.scope ~= scope) then
+        clear_sent()
+    end
+    -- 输入时只刷新写信视图；离开草稿时再汇总和排序各邮箱。
+    if act and island_draft then return act:set {} end
     local selected = boxes[scope] or (#boxes == 1 and boxes[1])
     local s = { scope = scope, rows = {}, unread = false, current = current, empty = #boxes == 0, multiple = #boxes > 1,
-        title = selected and selected.a.email or "收件箱", provider = selected and selected.a.provider }
+        title = selected and selected.a.email or "收件箱", provider = selected and selected.a.provider,
+        sent = sent_notice and (inbox_expanded and "expanded" or "compact") }
     local codes_only = island.settings.code_only
     for _, box in ipairs(boxes) do
         if box.loading then s.loading = true end
@@ -1449,14 +1572,14 @@ end
 
 start_island_draft = function(fields)
     if not fields then return end
-    island_serial = island_serial + 1
     island_draft = {
-        serial = island_serial, kind = fields.kind or "new", account = fields.account or "",
+        kind = fields.kind or "new", account = fields.account or "",
         in_reply_to = fields.in_reply_to or "", references = fields.references or "",
         to = fields.to or "", cc = fields.cc or "", bcc = fields.bcc or "",
         subject = fields.subject or "", body = fields.body or "",
-        field = trim(fields.to) == "" and "to" or "body", sending = false, error = nil,
+        field = trim(fields.to) == "" and "to" or "body", sending = false,
     }
+    revise(island_draft, true)
     publish()
 end
 
@@ -1474,7 +1597,9 @@ end
 
 draft_send = function()
     local d = island_draft
-    if not d or d.sending then return end
+    if not d or d.sending or d.pending then return end
+    -- 每次尝试都消耗本版按钮和确认，包括本地校验失败、同步失败和异步拒收。
+    revise(d, true)
     local to, cc, bcc, subject = trim(d.to or ""), trim(d.cc or ""), trim(d.bcc or ""), trim(d.subject or "")
     local body = (d.body or ""):gsub("^\n+", "")
     if to == "" then
@@ -1525,11 +1650,21 @@ draft_send = function()
         d.sending = false
         if result then
             island_draft = nil
-            publish()
-            island.alert { id = "sent", channel = "feedback", view = p.feedback { kind = "success", title = "邮件已发送" } }
+            -- 同组展开时宿主抑制 peek，按回执到达时的呈现选择反馈位置。
+            if inbox_expanded then
+                local notice = { current = current, scope = scope }
+                sent_notice = notice
+                notice.timer = island.after(2000, function()
+                    if sent_notice == notice then sent_notice = nil; publish() end
+                end)
+            end
         else
             d.error = send_problem(reason or "network")
-            publish()
+            revise(d, true)
+        end
+        publish()
+        if result and not inbox_expanded then
+            island.alert { id = "sent", channel = "feedback", view = p.feedback { kind = "success", title = "邮件已发送" } }
         end
     end)
 end
@@ -1631,6 +1766,7 @@ function refresh(manual)
 end
 
 local function stop()
+    clear_sent()
     if timer then timer:cancel(); timer = nil end
     for _, box in ipairs(boxes) do close(box.session); close_watch(box) end
     for kind in pairs(alerts) do dismiss(kind) end
@@ -1711,9 +1847,16 @@ island.preview(function(r)
     elseif r.channel == "feedback" then return { accent = mint, view = feedback(true) } end
 end)
 island.on("presentation", function(id, mode)
-    if id == "inbox" and mode ~= "expanded" then
-        if island_draft then return end
-        if current then current = nil; publish() end
+    if id ~= "inbox" then return end
+    local was_expanded = inbox_expanded
+    inbox_expanded = mode == "expanded"
+    -- 收起时详情退回列表，胶囊沿用原计时器；快速重开的通知可能只剩最后一次展开。
+    if inbox_expanded then
+        if sent_notice then clear_sent(); publish() end
+    elseif not island_draft and (current or was_expanded and sent_notice) then
+        current = nil
+        if sent_notice then sent_notice.current = nil end
+        publish()
     end
 end)
 island.on("settings", configure)
