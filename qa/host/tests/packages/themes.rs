@@ -3,16 +3,19 @@ use island_core::{
     activity::{InterruptionLevel, Presentation},
     prefs::PreviewResponse,
     theme::Theme,
-    view::{CanvasOp, Color, DecodedImage, Rect, TextStyle, View},
+    view::{CanvasOp, Color, DecodedImage, Rect, Size, TextStyle, View},
 };
-use island_win::preferences::{Apartment, PreviewRenderer, unpremultiply};
+use island_win::{
+    Pixels,
+    preferences::{Apartment, PreviewRenderer, unpremultiply},
+};
 use std::{
     error::Error,
     path::{Component, Prefix},
     sync::Arc,
 };
 
-fn load(id: &str) -> Result<Arc<Theme>, Box<dyn Error>> {
+fn load(id: &str, settings: &str) -> Result<Arc<Theme>, Box<dyn Error>> {
     let tmp = temp::TempDir::in_temp("Island theme")?;
     let dir = tmp.dir.join("plugins");
     fs::create_dir(&dir)?;
@@ -22,7 +25,22 @@ fn load(id: &str) -> Result<Arc<Theme>, Box<dyn Error>> {
     )?;
     let mut paths = isolated_paths(&tmp.dir);
     paths.development = Some(dir);
+    if !settings.is_empty() {
+        fs::create_dir(&paths.config_dir)?;
+        fs::write(
+            paths.config_dir.join("config.toml"),
+            format!("[plugins.{id}.settings]\n{settings}"),
+        )?;
+    }
     snapshot(paths, id)
+}
+
+// 导图与像素联测共用真实冷启动配置，默认档不覆盖插件的设置。
+fn glass_themes(settings: &str) -> Result<[Arc<Theme>; 2], Box<dyn Error>> {
+    Ok([
+        load("liquid-glass", settings)?,
+        load("liquid-glass", &format!("mode='clear'\n{settings}"))?,
+    ])
 }
 
 fn load_package(path: &Path) -> Result<(String, Arc<Theme>), Box<dyn Error>> {
@@ -157,7 +175,7 @@ fn transparent_anchor_keeps_ink_and_glass_can_refract_without_fading_text()
             color: Color::rgb(0xAA0011).into(),
         }],
     ));
-    let mut clear = load("taskbar-clear")?;
+    let mut clear = load("taskbar-clear", "")?;
     for light in [false, true] {
         Arc::make_mut(&mut clear).system_light = light;
         let mut renderer = PreviewRenderer::with_theme(clear.clone(), None)?;
@@ -192,9 +210,23 @@ fn transparent_anchor_keeps_ink_and_glass_can_refract_without_fading_text()
             assert!(pixels.iter().filter(|&&p| p == [b, g, r, 255]).count() > pixels.len() / 4);
         }
     }
-    let glass = load("liquid-glass")?;
-    let render = |desktop| {
-        PreviewRenderer::with_theme(glass.clone(), desktop)?.pixels(
+    // 原图和默认正文分居两个槽位。用实色底上的不透明像素定位前景，避免把边缘高光当成白字。
+    let original = [31, 69, 237, 255];
+    response.views.compact_trailing = Some(View::image(
+        Arc::new(DecodedImage {
+            natural: (1, 1),
+            width: 1,
+            height: 1,
+            source_hash: 2,
+            opaque: true,
+            bgra: Box::new(original),
+        }),
+        Some(Size::new(16., 16.)),
+        Some(0.),
+    ));
+    let [dark, clear] = glass_themes("backdrop=true")?;
+    let render = |theme, desktop| {
+        PreviewRenderer::with_theme(theme, desktop)?.pixels(
             &response,
             Presentation::Compact,
             None,
@@ -202,18 +234,118 @@ fn transparent_anchor_keeps_ink_and_glass_can_refract_without_fading_text()
             f32::MAX,
         )
     };
-    let flat = render(None)?;
-    let refracted = render(Some(backdrop()))?;
-    assert!(flat.bgra != refracted.bgra, "取样与未取样结果相同");
-    for frame in [flat, refracted] {
-        assert!(
-            frame
-                .bgra
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .any(|p| p[3] == 255 && p[1] < 64)
+    let mut solid = dark.clone();
+    Arc::make_mut(&mut solid).reduce_transparency = true;
+    let reference = render(solid, None)?;
+    let pixels = reference.bgra.as_chunks::<4>().0;
+    let Color { r, g, b, .. } = dark.base();
+    let base = [b, g, r, 255];
+    let area = pixels.iter().filter(|&&p| p == base).count();
+    assert!(area > pixels.len() / 4, "缺少实色底面");
+    assert!(
+        pixels.iter().filter(|&&p| p == [255; 4]).count() > 32,
+        "缺少白字"
+    );
+    assert!(
+        pixels.iter().filter(|&&p| p == original).count() > 256,
+        "缺少原图"
+    );
+    let checked = |theme, desktop| -> windows::core::Result<Pixels> {
+        let frame = render(theme, desktop)?;
+        assert_eq!(
+            (frame.width, frame.height),
+            (reference.width, reference.height)
         );
+        for (i, (&expected, &actual)) in
+            pixels.iter().zip(frame.bgra.as_chunks::<4>().0).enumerate()
+        {
+            if expected == original || expected == [255; 4] {
+                assert_eq!(actual, expected, "前景像素 {i} 变色");
+            }
+        }
+        Ok(frame)
+    };
+    // 逐项改变设置，排除只改了参数表、未参与最终合成或只有舍入噪声的情况。
+    let changed = |before: &Pixels, after: &Pixels, setting: &str| {
+        let count = before
+            .bgra
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(after.bgra.as_chunks::<4>().0)
+            .filter(|(a, b)| (0..4).any(|i| a[i].abs_diff(b[i]) >= 4))
+            .count();
+        assert!(count >= 64, "{setting} 仅改变 {count} 个像素");
+    };
+    let sampled = checked(dark.clone(), Some(backdrop()))?;
+    let transparent = checked(clear.clone(), Some(backdrop()))?;
+    changed(&sampled, &transparent, "mode");
+    for (theme, frame) in [(&dark, &sampled), (&clear, &transparent)] {
+        let missing = checked(theme.clone(), None)?;
+        changed(frame, &missing, "桌面取样");
+    }
+    let [glass, glass_clear] = glass_themes("")?;
+    let [flow, flow_clear] = glass_themes("wallpaper='flow'")?;
+    let unsampled = |theme: &Arc<Theme>, animated| -> windows::core::Result<Pixels> {
+        assert_eq!((theme.backdrop, theme.animated), (false, animated));
+        let frame = checked(theme.clone(), None)?;
+        // 预览器会丢弃未请求的桌面帧；给流体副本强绑模拟旧帧，验证着色器也不读它。
+        let mut stale = theme.clone();
+        Arc::make_mut(&mut stale).backdrop = animated;
+        assert!(
+            frame.bgra == checked(stale, Some(backdrop()))?.bgra,
+            "关闭取样后仍使用桌面纹理"
+        );
+        // 只统计实色回退中的纯底面，排除阴影、原图和文字边缘。流体还须比蓝黑底色更鲜明。
+        let count = pixels
+            .iter()
+            .zip(frame.bgra.as_chunks::<4>().0)
+            .filter(|&(&solid, &[b, g, r, a])| {
+                solid == base
+                    && (1..255).contains(&a)
+                    && (!animated || b.max(g).max(r) - b.min(g).min(r) > 24)
+            })
+            .count();
+        assert!(
+            count > area / 8,
+            "半透明底面不足：{count}/{area}，流体={animated}"
+        );
+        Ok(frame)
+    };
+    let wall = unsampled(&flow, true)?;
+    let wall_clear = unsampled(&flow_clear, true)?;
+    changed(&unsampled(&glass, false)?, &wall, "深色流体壁纸");
+    changed(
+        &unsampled(&glass_clear, false)?,
+        &wall_clear,
+        "清透流体壁纸",
+    );
+    changed(&wall, &wall_clear, "流体外观");
+    // 两种背景分别实现磨砂和折射，防止某条路径只更新了参数，画面没有变化。
+    for (source, before) in [
+        ("backdrop=true", transparent),
+        ("wallpaper='flow'", wall_clear),
+    ] {
+        for key in ["transmission", "blur", "refraction", "highlight"] {
+            let theme = load("liquid-glass", &format!("mode='clear'\n{source}\n{key}=0"))?;
+            let desktop = theme.backdrop.then(backdrop);
+            changed(&before, &checked(theme, desktop)?, key);
+        }
+    }
+    for theme in [dark, clear, glass, glass_clear, flow, flow_clear] {
+        for high_contrast in [false, true] {
+            let mut limited = theme.clone();
+            let env = Arc::make_mut(&mut limited);
+            env.high_contrast = high_contrast;
+            env.reduce_transparency = !high_contrast;
+            // 即使仍绑定着旧桌面帧，两种辅助功能都应独立回退到同一张实色底图。
+            let panel = checked(limited.clone(), Some(backdrop()))?;
+            assert!(
+                panel.bgra == reference.bgra
+                    && (!theme.backdrop || panel.bgra == checked(limited, None)?.bgra),
+                "回退时残留桌面纹理或壁纸"
+            );
+        }
     }
     Ok(())
 }
@@ -236,15 +368,22 @@ pub(super) fn export(
         .map(|path| load_package(Path::new(&path)))
         .transpose()?;
     let _apartment = Apartment::init()?;
-    let glass = load("liquid-glass")?;
-    let clear = load("taskbar-clear")?;
+    let [glass, glass_clear] = glass_themes("")?;
+    let [flow, flow_clear] = glass_themes("wallpaper='flow'")?;
+    let clear = load("taskbar-clear", "")?;
     let mut light = clear.clone();
     Arc::make_mut(&mut light).system_light = true;
     let mut renderers = vec![
         ("builtin", PreviewRenderer::new()?),
+        ("glass", PreviewRenderer::with_theme(glass, None)?),
         (
-            "glass",
-            PreviewRenderer::with_theme(glass, Some(backdrop()))?,
+            "glass-clear",
+            PreviewRenderer::with_theme(glass_clear, None)?,
+        ),
+        ("glass-flow", PreviewRenderer::with_theme(flow, None)?),
+        (
+            "glass-flow-clear",
+            PreviewRenderer::with_theme(flow_clear, None)?,
         ),
         ("light", PreviewRenderer::with_theme(light, None)?),
         ("dark", PreviewRenderer::with_theme(clear, None)?),

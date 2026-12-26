@@ -55,7 +55,7 @@ Pop-Location
 
 模块内处理异常，联测覆盖相应的错误、超时和恢复路径。新增插件验证加载、交互和卸载。
 
-[离线导出主题对比图](docs/guide/theming.md#验收)：将 `ISLAND_EXPORT_THEME_FRAMES` 设为专用输出目录的绝对路径，默认导出 `builtin`、`glass`、`light`、`dark` 四组，重跑会覆盖同名 PNG。可同时将 `ISLAND_EXPORT_THEME_PACKAGE` 设为本地签名 `.island` 文件的盘符绝对路径，按包内 `@id` 追加一组。联测会在临时目录冷启动主题，卸载后用快照渲染。**只用已确认可信的包**：验签不保证代码安全，`--offline` 只限制 Cargo 联网。
+[离线导出主题对比图](docs/guide/theming.md#验收)：将 `ISLAND_EXPORT_THEME_FRAMES` 设为专用输出目录的绝对路径，默认导出内置主题、玻璃的两种外观与两种壁纸组合、任务栏的两种外观，共七组。重跑会覆盖同名 PNG。可同时将 `ISLAND_EXPORT_THEME_PACKAGE` 设为本地签名 `.island` 文件的盘符绝对路径，按包内 `@id` 追加一组。联测会在临时目录冷启动主题，卸载后用快照渲染。**只用已确认可信的包**：验签不保证代码安全，`--offline` 只限制 Cargo 联网。
 
 ## 批量打包
 
