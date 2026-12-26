@@ -145,7 +145,7 @@ fn hyperx_model(vid: u16, pid: u16) -> Option<(HyperXProto, &'static str, Kind)>
             "HyperX Cloud III Wireless",
             Kind::Headphones,
         )),
-        (HP_VID, 0x0795 | 0x0995) => Some((
+        (HP_VID, 0x069F | 0x0795 | 0x0995) => Some((
             HyperXProto::Cloud3,
             "HyperX Cloud II Core Wireless",
             Kind::Headphones,
@@ -169,7 +169,7 @@ fn hyperx_model(vid: u16, pid: u16) -> Option<(HyperXProto, &'static str, Kind)>
             Kind::Headphones,
         )),
         // Cloud Flight Wireless
-        (KINGSTON_VID, 0x16C4 | 0x1723) => Some((
+        (KINGSTON_VID, 0x16C4 | 0x1723 | 0x1749) | (HP_VID, 0x0E90) => Some((
             HyperXProto::CloudFlight,
             "HyperX Cloud Flight Wireless",
             Kind::Headphones,
@@ -225,7 +225,7 @@ fn query_hyperx(
         }
         HyperXProto::CloudFlight => {
             let (lvl, chg) = read_hyperx_cloud_flight(receiver, batch)?;
-            (lvl, Some(chg), false)
+            (lvl, Some(chg), matches!(receiver.pid, 0x1749 | 0x0E90))
         }
         HyperXProto::Ngenuity => {
             let (lvl, chg) = read_hyperx_ngenuity(receiver, batch)?;
@@ -584,7 +584,7 @@ fn read_hyperx_alpha_wireless(
     Some((level, charging))
 }
 
-// ---- 5. HyperX Cloud III Wireless & Cloud II Core (03F0: 05B7/0FCC/0C9D/0795/0995)
+// ---- 5. HyperX Cloud III Wireless & Cloud II Core (03F0: 05B7/0FCC/0C9D/069F/0795/0995)
 
 const CLOUD3_REPORT_LEN: usize = 62;
 const CLOUD3_REPORT_ID: u8 = 0x66;
@@ -666,13 +666,21 @@ fn query_cloud3_cmd<T>(
 }
 
 fn read_hyperx_cloud3(receiver: &UsbReceiver, batch: &Batch) -> Option<(u8, Option<bool>)> {
-    let col = pick_preferred_collection(&receiver.collections, Some(3), |c| {
+    let preferred = (receiver.pid != 0x069F).then_some(3);
+    let col = pick_preferred_collection(&receiver.collections, preferred, |c| {
         (c.usage_page, c.usage) == (0xFF13, 0x0001)
             && c.input_len >= 5
             && c.supports_input(CLOUD3_REPORT_ID)
             && ((c.output_len >= CLOUD3_REPORT_LEN && c.supports_output(CLOUD3_REPORT_ID))
                 || (c.feature_len >= CLOUD3_REPORT_LEN && c.supports_feature(CLOUD3_REPORT_ID)))
     })?;
+    if receiver.pid == 0x069F
+        && (col.input_len != CLOUD3_REPORT_LEN
+            || (col.output_len > CLOUD3_REPORT_LEN && col.supports_output(CLOUD3_REPORT_ID))
+            || (col.feature_len > CLOUD3_REPORT_LEN && col.supports_feature(CLOUD3_REPORT_ID)))
+    {
+        return None;
+    }
     let mut handle = col.open_read_write()?;
     let percent = query_cloud3_cmd(
         col,
@@ -1095,7 +1103,7 @@ fn read_hyperx_stinger_core(receiver: &UsbReceiver, batch: &Batch) -> Option<(u8
     )
 }
 
-// ---- 9. HyperX Cloud Flight Wireless (0951: 16C4 / 1723) --------------------
+// ---- 9. HyperX Cloud Flight Wireless (0951:16C4/1723/1749, 03F0:0E90) ------
 
 const CLOUD_FLIGHT_REQ_LEN: usize = 20;
 const CLOUD_FLIGHT_REPORT_ID: u8 = 0x21;
@@ -1135,13 +1143,21 @@ fn parse_cloud_flight_reply(reply: &[u8]) -> Option<(Option<u8>, bool)> {
 }
 
 fn read_hyperx_cloud_flight(receiver: &UsbReceiver, batch: &Batch) -> Option<(Option<u8>, bool)> {
-    let col = pick_preferred_collection(&receiver.collections, Some(3), |c| {
+    let revised = matches!(receiver.pid, 0x1749 | 0x0E90);
+    let col = pick_preferred_collection(&receiver.collections, (!revised).then_some(3), |c| {
         c.usage == 0x0303
             && matches!(c.usage_page, 0xFF53 | 0xFF90)
             && c.output_len >= CLOUD_FLIGHT_REQ_LEN
             && c.input_len >= 15
             && c.supports_output(CLOUD_FLIGHT_REPORT_ID)
     })?;
+    if revised
+        && ((col.input_len, col.output_len) != (20, 20)
+            || col.unique_input_id() != Some(CLOUD_FLIGHT_REPORT_ID)
+            || col.unique_output_id() != Some(CLOUD_FLIGHT_REPORT_ID))
+    {
+        return None;
+    }
     let mut handle = col.open_read_write()?;
     let _ = handle.flush_queue();
     let req = cloud_flight_request();
@@ -1149,6 +1165,12 @@ fn read_hyperx_cloud_flight(receiver: &UsbReceiver, batch: &Batch) -> Option<(Op
         return None;
     }
     let reply = handle.read_hidapi(batch, 20, Duration::from_millis(2000))?;
+    if revised {
+        let mv = u16::from_be_bytes([*reply.get(3)?, *reply.get(4)?]);
+        if !reply.starts_with(&req[..3]) || !(2500..=5000).contains(&mv) {
+            return None;
+        }
+    }
     parse_cloud_flight_reply(&reply)
 }
 
@@ -1328,6 +1350,12 @@ fn steelseries_model(pid: u16) -> Option<(SteelSeriesProto, &'static str, Kind)>
             "SteelSeries Arctis Nova 7 Diablo IV",
             Kind::Headphones,
         )),
+        // 22AB 直接报告百分比，同名的 227A 使用四档电量。
+        0x22AB => Some((
+            B0Headset(Nova7),
+            "SteelSeries Arctis Nova 7 WoW Edition",
+            Kind::Headphones,
+        )),
         0x22A7 | 0x2298 => Some((
             B0Headset(Nova7),
             "SteelSeries Arctis Nova 7P",
@@ -1425,7 +1453,8 @@ fn steelseries_model(pid: u16) -> Option<(SteelSeriesProto, &'static str, Kind)>
         // ---- Arctis Nova Elite Base Station ----
         0x2244 => Some((NovaElite, "SteelSeries Arctis Nova Elite", Kind::Headphones)),
 
-        // ---- Wireless Mice (Rival 3 & Aerox 3 / 5 / 9 Wireless) ----
+        // ---- Wireless Mice (Rival 3 / 650 & Aerox 3 / 5 / 9 Wireless) ----
+        0x1726 => Some((Mouse(Rival3), "SteelSeries Rival 650 Wireless", Kind::Mouse)),
         0x1830 => Some((Mouse(Rival3), "SteelSeries Rival 3 Wireless", Kind::Mouse)),
         0x1872 => Some((
             Mouse(Rival3),
@@ -1506,6 +1535,17 @@ fn query_steelseries(
     batch: &Batch,
 ) -> Option<Vec<UsbReading>> {
     let (proto, name, kind) = steelseries_model(receiver.pid)?;
+    if matches!(receiver.pid, 0x1726 | 0x22AB) {
+        let col = pick_preferred_collection(&receiver.collections, None, |c| {
+            (c.usage_page, c.usage) == (SS_VENDOR_USAGE_PAGE, 1)
+        })?;
+        let iface = if receiver.pid == 0x1726 { 0 } else { 3 };
+        if (col.interface, col.input_len, col.output_len) != (Some(iface), 65, 65)
+            || !col.supports_pair(0, 0)
+        {
+            return None;
+        }
+    }
     let (battery, charging, approximate, parts) = match proto {
         SteelSeriesProto::B0Headset(variant) => read_steelseries_b0(receiver, batch, variant)?,
         SteelSeriesProto::NovaElite => {
@@ -1913,7 +1953,7 @@ fn read_steelseries_nova_elite(
     None
 }
 
-// ---- 13. SteelSeries Wireless Mice (Rival 3 & Aerox 3 / 5 / 9 Wireless) -----
+// ---- 13. SteelSeries Wireless Mice (Rival 3 / 650 & Aerox 3 / 5 / 9 Wireless)
 
 const SS_MOUSE_RIVAL_REQ: [u8; 3] = [0x00, 0xAA, 0x01];
 const SS_MOUSE_RIVAL_ECHO: u8 = 0xAA;
@@ -1993,6 +2033,16 @@ fn read_steelseries_mouse(
         .or_else(|| candidates.first().copied())?;
 
     let mut handle = col.open_read_write()?;
+    if receiver.pid == 0x1726 {
+        // Rival 650 单次查询；排除 AA 01 请求回显和休眠时的零电量。
+        let echo = report_with_prefix::<65>(request);
+        return handle.write_read_until(batch, request, Duration::from_millis(600), |raw| {
+            if raw.len() != 65 || raw[0] != 0 || raw == echo {
+                return None;
+            }
+            parse(raw).filter(|&(level, _)| level != 0)
+        });
+    }
     let _ = handle.flush_queue();
     for _ in 0..3 {
         if !handle.write(batch, request, Duration::from_millis(300)) {
@@ -2366,6 +2416,7 @@ mod tests {
             (0x03F0, 0x0C9D, HyperXProto::Cloud3, Kind::Headphones),
             (0x03F0, 0x0795, HyperXProto::Cloud3, Kind::Headphones),
             (0x03F0, 0x0995, HyperXProto::Cloud3, Kind::Headphones),
+            (0x03F0, 0x069F, HyperXProto::Cloud3, Kind::Headphones),
             (0x03F0, 0x02CC, HyperXProto::Cloud3S, Kind::Headphones),
             (0x03F0, 0x06BE, HyperXProto::Cloud3S, Kind::Headphones),
             (0x0951, 0x173F, HyperXProto::CloudCore, Kind::Headphones),
@@ -2375,6 +2426,8 @@ mod tests {
             (0x03F0, 0x0A93, HyperXProto::StingerCore, Kind::Headphones),
             (0x0951, 0x16C4, HyperXProto::CloudFlight, Kind::Headphones),
             (0x0951, 0x1723, HyperXProto::CloudFlight, Kind::Headphones),
+            (0x0951, 0x1749, HyperXProto::CloudFlight, Kind::Headphones),
+            (0x03F0, 0x0E90, HyperXProto::CloudFlight, Kind::Headphones),
             (0x03F0, 0x0D97, HyperXProto::Ngenuity, Kind::Mouse),
             (0x03F0, 0x0F98, HyperXProto::Ngenuity, Kind::Mouse),
         ] {
@@ -2386,7 +2439,10 @@ mod tests {
         // Alpha 2 Chat audio-only USB function (03F0:0ABE) must not be probed.
         assert!(hyperx_model(0x03F0, 0x0ABE).is_none());
 
-        // SteelSeries 46 verified PIDs; wired GameDAC 1038:1280 & Xbox Nova Elite 2247 excluded.
+        // SteelSeries: wired GameDAC 1038:1280 & Xbox Nova Elite 2247 excluded.
+        let proto = |pid| steelseries_model(pid).unwrap().0;
+        assert_eq!(proto(0x22AB), proto(0x22A1));
+        assert_eq!(proto(0x1726), proto(0x1830));
         assert!(steelseries_model(0x22A1).is_some());
         assert!(steelseries_model(0x2244).is_some());
         assert!(steelseries_model(0x230A).is_some());

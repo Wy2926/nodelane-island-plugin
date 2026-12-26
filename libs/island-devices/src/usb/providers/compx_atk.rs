@@ -6,15 +6,15 @@
 //!   IPI Qi Pro (`3554:FB4F`), IO Aurora (`3554:FB08`/`FB09`), and Pulsar XS-1 `ReadCIDMID` (`0x10`)
 //! - CompX 20-byte report `0x13` keyboards (`3554:FA09`/`FA0A`, `258A:01BB`, X98 `258A:0233`)
 //! - VGN Beiying N75 V2 / V108 / V87 V2 / V98 Pro V3: `0x13` receiver, `0x09` wired feature
-//! - ATK BitMouse 64-byte report `0x08` (`0xFF05:0x0001`) for `373B:1216` and all 69 ATK Hub BitMouse PIDs
-//! - ATK X1 NearLink 64-byte report `0x05`/`0x04` (`373B:108C` on `0xFFB3:0x0001`, `373B:108B` on `0xFFB2:0x0001`)
+//! - ATK BitMouse `0x08`（`FF05:0001`）：`373B:1216/1375` 和 ATK Hub 型号表
+//! - ATK X1 / F1 NearLink `0x05`/`0x04`（`373B:108C/108B/1179`）
 //! - ATK N9 V2 大师版（Ultimate，`373B:1261/1262`）和 Ultra（`373B:12D6`）耳机：`0xFF90:0x0001` 报告 `0x55`
 //! - Evision `0x04`/`0x1A` keyboards on `0xFF1C:0x0092`: ATK Z87 Pro / ATK Keyboards (`0x373B`),
 //!   ATK V75X & VGN V98 Pro V2 (`320F:5088` / `320F:5055`), VGN N75 PRO / S99 & VXE V87 (`320F:5088`)
 //! - VGN Neon75 feature report `0x00` (`3151:5038` on `0xFFFF:0x0002`)
 //! - VGN Falcon 3 report `0xA0` (`391D:1A2A` on `0xFFA0:0x0002`, 33B & 64B variants)
 //! - VGN Dragonfly 3 Pro (`391D:1A03`) & Dragonfly 3 SE (`391D:1A01`) YJX `0x30` unnumbered 65B reports
-//! - VGN Dragonfly 3 Turbo+ (`391D:1A21`) & F1 V5 Turbo+ (`391D:1A23`) KC2 `0xB3`->`0xB4` reports (`0xFFC1:0x0001`)
+//! - VGN 蜻蜓 3 / F1 V5 系列 KC2 `0xB3` -> `0xB4`（`FFC1:0001`）
 //! - VGN Dragonfly F2 Turbo+ (`391D:1A31`) Y2 `col05` online + battery reports
 //! - VGN Bytech V3 keyboards (`0xFF60:0x0061` `0x87`): V87 Pro V2 (`391D:2A06`) & V98 Pro V4 (`391D:2A03`/`2A04`/`2A0A`)
 //! - EWEADN X98 8K: Bytech `0x87` (`258A:02D7`) and Wireless8K `0x66` (`372E:106C`)
@@ -485,6 +485,14 @@ const COMPX_EXTRA: &[(u16, u16)] = &[
     (0x3770, 0x0300),
 ];
 
+// 这四款只走 MI_01，回复还带有载荷长度。
+const COMPX_MI01: &[(u16, u16)] = &[
+    (0x3554, 0xF5A2),
+    (0x3554, 0xF5AC),
+    (0x3554, 0xFB2A),
+    (0x35BB, 0xD017),
+];
+
 #[derive(Default)]
 struct MousePollState {
     asleep: bool,
@@ -559,7 +567,7 @@ pub(crate) fn query(
                 query_atk_nano_m(r, b)
             });
         }
-        (ATK_VID, 0x108C | 0x108B) => {
+        (ATK_VID, 0x108C | 0x108B | 0x1179) => {
             return with_mouse_sleep_gate(receiver, activity, batch, "atk_nearlink", |r, a, b| {
                 query_atk_nearlink(r, a, b)
             });
@@ -569,7 +577,7 @@ pub(crate) fn query(
                 query_compx_feature(r, b)
             });
         }
-        (ATK_VID, 0x1216) => {
+        (ATK_VID, 0x1216 | 0x1375) => {
             return with_mouse_sleep_gate(receiver, activity, batch, "bitmouse_1216", |r, _, b| {
                 query_atk_bitmouse_1216(r, b)
             });
@@ -607,7 +615,7 @@ pub(crate) fn query(
                 query_vgn_dragonfly_3_pro(r, b)
             });
         }
-        (VGN_NEW_VID, 0x1A21 | 0x1A23) => {
+        (VGN_NEW_VID, 0x1A20..=0x1A23 | 0x1A35 | 0x1A36 | 0x1A3B | 0x1A3C | 0x1A3E) => {
             return with_mouse_sleep_gate(receiver, activity, batch, "vgn_kc2", |r, _, b| {
                 query_vgn_turbo_plus_kc2(r, b)
             });
@@ -667,7 +675,9 @@ fn is_compx_framed(vid: u16, pid: u16) -> bool {
 }
 
 fn is_compx_official_or_extra(vid: u16, pid: u16) -> bool {
-    COMPX_OFFICIAL.binary_search(&(vid, pid)).is_ok() || COMPX_EXTRA.contains(&(vid, pid))
+    COMPX_OFFICIAL.binary_search(&(vid, pid)).is_ok()
+        || COMPX_EXTRA.contains(&(vid, pid))
+        || COMPX_MI01.contains(&(vid, pid))
 }
 
 fn is_bit_mouse_pid(pid: u16) -> bool {
@@ -931,6 +941,10 @@ fn query_compx_framed_mouse(
     batch: &Batch,
 ) -> Option<Vec<UsbReading>> {
     let col = unique_collection(&receiver.collections, is_compx_framed_collection)?;
+    let mi01 = COMPX_MI01.contains(&(receiver.vid, receiver.pid));
+    if mi01 && col.interface != Some(1) {
+        return None;
+    }
     let mut handle = col.open_read_write()?;
     let req = compx_request();
     let (level, charging) = read_interrupt_battery(
@@ -941,7 +955,20 @@ fn query_compx_framed_mouse(
         4,
         6,
         Duration::from_millis(650),
-        |reply| parse_compx_general(reply, receiver.vid),
+        |r| {
+            if !mi01 {
+                return parse_compx_general(r, receiver.vid);
+            }
+            let (level, charging) = parse_compx_strict_01(r)?;
+            // P1 也有四字节载荷；仅 Ultra 4K 有充放电对照，充电时允许 0%。
+            if r[3..5] != [0, 0] || !(r[5] == 2 || receiver.pid == 0xF5A2 && r[5] == 4) {
+                return None;
+            }
+            if receiver.pid == 0xF5AC {
+                return (charging? || level != 0).then_some((level, charging));
+            }
+            (level != 0).then_some((level, None))
+        },
     )?;
 
     let mut reading = UsbReading::single(level, charging).with_kind(Kind::Mouse);
@@ -1510,7 +1537,32 @@ fn is_bitmouse_collection(col: &Collection) -> bool {
 }
 
 fn query_atk_bitmouse_1216(receiver: &UsbReceiver, batch: &Batch) -> Option<Vec<UsbReading>> {
-    let col = unique_collection(&receiver.collections, is_bitmouse_collection)?;
+    let nano = receiver.pid == 0x1375;
+    let (col, id) = unique_mapped_collection(&receiver.collections, |c| {
+        if !nano {
+            return is_bitmouse_collection(c).then_some(BITMOUSE_REPORT_ID);
+        }
+        if (c.usage_page, c.usage) != (0xFF05, 1)
+            || !(8..=64).contains(&c.input_len)
+            || c.output_len != BITMOUSE_LEN
+            || c.unique_output_id() != Some(BITMOUSE_REPORT_ID)
+        {
+            return None;
+        }
+        c.unique_input_id()
+    })?;
+    let parse = |r: &[u8], cmd| {
+        if !nano {
+            return parse_bit_mouse_1216_reply(r, cmd);
+        }
+        // Dongle-O 的输入编号由描述符决定；read_hidapi 已去掉无编号报告的零字节。
+        let data = if id == 0 { r } else { r.strip_prefix(&[id])? };
+        (data.len() + 1 == col.input_len
+            && data[1] == 0
+            && data[4] == cmd
+            && (1..=data.len() - 6).contains(&usize::from(data[5])))
+        .then(|| data[6])
+    };
     let mut handle = col.open_read_write()?;
     let batt_req = bit_mouse_request(BITMOUSE_CMD_BATTERY, 1);
     let level = read_interrupt_battery(
@@ -1521,9 +1573,9 @@ fn query_atk_bitmouse_1216(receiver: &UsbReceiver, batch: &Batch) -> Option<Vec<
         4,
         8,
         Duration::from_millis(700),
-        |r| parse_bit_mouse_1216_reply(r, BITMOUSE_CMD_BATTERY),
+        |r| parse(r, BITMOUSE_CMD_BATTERY),
     )?;
-    if !(1..=100).contains(&level) {
+    if level > 100 || (!nano && level == 0) {
         return None;
     }
     let chg_req = bit_mouse_request(BITMOUSE_CMD_CHARGING, 1);
@@ -1535,7 +1587,7 @@ fn query_atk_bitmouse_1216(receiver: &UsbReceiver, batch: &Batch) -> Option<Vec<
         0,
         8,
         Duration::from_millis(400),
-        |r| parse_bit_mouse_1216_reply(r, BITMOUSE_CMD_CHARGING),
+        |r| parse(r, BITMOUSE_CMD_CHARGING),
     )
     .and_then(|v| match v {
         0 => Some(false),
@@ -1577,7 +1629,7 @@ fn query_atk_bitmouse_standard(receiver: &UsbReceiver, batch: &Batch) -> Option<
 }
 
 // =============================================================================
-// 4. ATK X1 NearLink Mice (`atk_nearlink.py` — `373B:108C` & `373B:108B`)
+// 4. ATK X1 / F1 NearLink
 // =============================================================================
 
 fn atk_nearlink_request(request_code: u16, report_id: u8) -> [u8; 64] {
@@ -1601,13 +1653,15 @@ fn query_atk_nearlink(
     activity: &mut ActivityTracker,
     batch: &Batch,
 ) -> Option<Vec<UsbReading>> {
+    let f1 = receiver.pid == 0x1179;
     let (report_id, usage_page) = match receiver.pid {
-        0x108C => (0x05u8, 0xFFB3u16),
+        0x108C | 0x1179 => (0x05u8, 0xFFB3u16),
         0x108B => (0x04u8, 0xFFB2u16),
         _ => return None,
     };
     let col = unique_collection(&receiver.collections, |c| {
-        (c.usage_page, c.usage) == (usage_page, 0x0001)
+        (c.usage_page == usage_page || f1 && c.usage_page == 0xFFB2)
+            && c.usage == 1
             && (c.input_len, c.output_len) == (64, 64)
             && c.supports_pair(report_id, report_id)
     })?;
@@ -1616,7 +1670,8 @@ fn query_atk_nearlink(
     let request_code = {
         let state = activity.state_mut::<NearlinkState>(&state_key);
         state.request_code = state.request_code.wrapping_add(1);
-        if state.request_code == 0 {
+        // F1 的序号只有一个字节，保留 00 和 FF。
+        if state.request_code == 0 || (f1 && state.request_code >= 0xFF) {
             state.request_code = 1;
         }
         state.request_code
@@ -1633,6 +1688,18 @@ fn query_atk_nearlink(
         let Some(reply) = handle.read_hidapi(batch, 64, Duration::from_millis(250)) else {
             break;
         };
+        if f1 {
+            if reply.len() != 64 || reply[..3] != req[..3] || reply == req {
+                continue;
+            }
+            // F1 成功时也可能清空命令；FF 和零电量是离线占位。
+            if !matches!(reply[3], 0 | 0x1A) || !(1..=100).contains(&reply[8]) || reply[9] > 1 {
+                return None;
+            }
+            return Some(vec![
+                UsbReading::single(reply[8], Some(reply[9] == 1)).with_kind(Kind::Mouse),
+            ]);
+        }
         if reply.as_slice() != req.as_slice()
             && let Some((level, charging)) = parse_atk_nearlink_power(&reply, report_id)
         {
@@ -2171,7 +2238,7 @@ fn query_vgn_dragonfly_3_se(receiver: &UsbReceiver, batch: &Batch) -> Option<Vec
     )])
 }
 
-/// `VgnDragonfly3TurboPlusProvider` (`391D:1A21`) & `VgnF1V5TurboPlusProvider` (`391D:1A23`).
+/// 蜻蜓 3 / F1 V5 系列 KC2 电量查询。
 fn vgn_turbo_plus_kc2_request() -> [u8; 64] {
     let mut req = [0u8; 64];
     req[0] = 0xB3;
@@ -2188,15 +2255,16 @@ fn parse_vgn_turbo_plus_kc2_reply(reply: &[u8]) -> Option<(u8, Option<bool>)> {
 }
 
 fn query_vgn_turbo_plus_kc2(receiver: &UsbReceiver, batch: &Batch) -> Option<Vec<UsbReading>> {
-    let label = match receiver.pid {
-        0x1A21 => "VGN 蜻蜓 3 Turbo+",
-        0x1A23 => "VGN 蜻蜓 F1 V5 Turbo+",
-        _ => return None,
+    let old_name = match receiver.pid {
+        0x1A21 => Some("VGN 蜻蜓 3 Turbo+"),
+        0x1A23 => Some("VGN 蜻蜓 F1 V5 Turbo+"),
+        _ => None,
     };
+    let interface = if receiver.pid == 0x1A3E { 2 } else { 1 };
     let col = unique_collection(&receiver.collections, |c| {
         c.vid == VGN_NEW_VID
             && c.pid == receiver.pid
-            && c.interface == Some(1)
+            && c.interface == Some(interface)
             && (c.usage_page, c.usage) == (0xFFC1, 0x0001)
             && (c.input_len, c.output_len) == (64, 64)
             && c.supports_pair(0xB4, 0xB3)
@@ -2211,9 +2279,15 @@ fn query_vgn_turbo_plus_kc2(receiver: &UsbReceiver, batch: &Batch) -> Option<Vec
         4,
         8,
         Duration::from_millis(300),
-        parse_vgn_turbo_plus_kc2_reply,
-    )?;
-    Some(vec![UsbReading::named(label, Kind::Mouse, level, charging)])
+        |r| match r {
+            // 新接收器低七位为零即休眠，不再取队列中的旧电量。
+            [0xB4, 6, ..] if old_name.is_none() && r.len() == 64 && r[20] & 0x7F == 0 => Some(None),
+            _ => parse_vgn_turbo_plus_kc2_reply(r).map(Some),
+        },
+    )??;
+    let mut reading = UsbReading::single(level, charging).with_kind(Kind::Mouse);
+    reading.name = old_name.map(str::to_owned);
+    Some(vec![reading])
 }
 
 /// `VgnF2TurboPlusProvider` (`391D:1A31`, `MI_01`, `&col05#`, `0xFF02:0x0002`, `(17, 17)`).
@@ -2535,6 +2609,15 @@ mod tests {
         }
         out.resize(size, 0);
         out
+    }
+
+    #[test]
+    fn compx_receiver_ids_keep_wired_pulse01_out() {
+        for pid in [0xF520, 0xF5A2, 0xF5AC, 0xFB2A] {
+            assert!(is_compx_official_or_extra(COMPX_VID, pid));
+        }
+        assert!(is_compx_official_or_extra(0x35BB, 0xD017));
+        assert!(!is_compx_official_or_extra(COMPX_VID, 0xFB29));
     }
 
     #[test]

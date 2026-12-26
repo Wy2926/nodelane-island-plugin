@@ -58,6 +58,7 @@ pub(crate) fn supports_vid(vid: u16) -> bool {
             | 0x3710 // Pulsar
             | 0x373E // Arbiter Studio / LAMZU Maya X
             | 0x3770 // Hitscan
+            | 0x37B0 // LAMZU Aurora
             | 0x413C // Alienware Pro Wireless Keyboard
     )
 }
@@ -74,7 +75,8 @@ pub(crate) fn query(
 
         // Arbiter Studio & LAMZU Maya X (VID 0x373E)
         (0x373E, 0x000A | 0x0039 | 0x0067) => query_arbiter(receiver, batch),
-        (0x373E, 0x001E) => query_lamzu_maya_x(receiver, batch),
+        (0x373E, 0x0016 | 0x001D | 0x001E) => query_lamzu_83(receiver, batch),
+        (0x37B0, pid) if LAMZU_AURORA.contains(&pid) => query_lamzu_83(receiver, batch),
 
         // Areson & Fantech / Redragon (VID 0x25A7)
         (0x25A7, 0xFA07 | 0xFA08) => query_areson(receiver, batch),
@@ -83,8 +85,10 @@ pub(crate) fn query(
         // Audeze Maxwell
         (0x3329, 0x4B18 | 0x4B19 | 0x4B28 | 0x4B29) => query_audeze(receiver, activity, batch),
 
-        // CHERRY MX 3.0S Wireless
+        // CHERRY
         (0x046A, 0x00EA) => query_cherry(receiver, batch),
+        (0x046A, 0x01E0) => query_cherry_mx2(receiver, batch),
+        (0x046A, 0x0133) => query_cherry_mw5500(receiver, batch),
 
         // Cooler Master MM712 / MM731
         (0x2516, 0x01B7) => query_coolermaster(receiver, batch),
@@ -728,7 +732,7 @@ fn query_audeze(
 }
 
 // ---------------------------------------------------------------------------
-// 5. CHERRY MX 3.0S Wireless
+// 5. CHERRY MX 3.0S Wireless / MX 2.0S WL Pro / MW5500
 // ---------------------------------------------------------------------------
 
 fn build_cherry_query() -> [u8; 64] {
@@ -787,6 +791,64 @@ fn query_cherry(receiver: &UsbReceiver, batch: &Batch) -> Option<Vec<UsbReading>
         }
     }
     None
+}
+
+fn query_cherry_mx2(receiver: &UsbReceiver, batch: &Batch) -> Option<Vec<UsbReading>> {
+    const QUERY: &[u8] = &[4, 0x20, 0, 0x1A, 6];
+    let col = unique_collection(&receiver.collections, |c| {
+        (c.usage_page, c.usage) == (0xFF1C, 0x92)
+    })?;
+    if col.product != "MX 2.0S Pro Dongle"
+        || col.interface != Some(1)
+        || (col.input_len, col.output_len) != (64, 64)
+        || col.unique_input_id() != Some(4)
+        || col.unique_output_id() != Some(4)
+        || any_keyboard_key_pressed()
+    {
+        return None;
+    }
+    // 与 3.0S 共用 1A，但 2.0S 的子命令、状态位和离线占位不同。
+    let reading =
+        col.open_read_write()?
+            .write_read_until(batch, QUERY, Duration::from_millis(500), |r| {
+                if r.len() != 64
+                    || !r.starts_with(QUERY)
+                    || r[7] != 0
+                    || !(1..=100).contains(&r[8])
+                    || r[9] > 1
+                {
+                    return None;
+                }
+                Some(UsbReading::single(r[8], Some(r[9] == 1)).with_kind(Kind::Keyboard))
+            })?;
+    Some(vec![reading])
+}
+
+fn query_cherry_mw5500(receiver: &UsbReceiver, batch: &Batch) -> Option<Vec<UsbReading>> {
+    let col = unique_collection(&receiver.collections, |c| {
+        (c.usage_page, c.usage) == (0xFF10, 1)
+    })?;
+    if col.feature_len != 9
+        || !col.supports_feature(0)
+        || col.input_len < 10
+        || col.unique_input_id() != Some(0)
+    {
+        return None;
+    }
+    let mut handle = col.open_read_write()?;
+    if !handle.flush_queue() || !handle.set_feature(batch, &[0, 0x82], Duration::from_millis(300)) {
+        return None;
+    }
+    let r = handle.read_raw(batch, Duration::from_secs(1))?;
+    // 无编号报告含 00 槽，载荷下标 8 的最高位是充电标记。
+    let value = *r.get(9)?;
+    let level = value & 0x7F;
+    if r.len() != col.input_len || r[0] != 0 || !(1..=100).contains(&level) {
+        return None;
+    }
+    Some(vec![
+        UsbReading::single(level, Some(value & 0x80 != 0)).with_kind(Kind::Mouse),
+    ])
 }
 
 // ---------------------------------------------------------------------------
@@ -1956,23 +2018,33 @@ fn query_keychron(receiver: &UsbReceiver, batch: &Batch) -> Option<Vec<UsbReadin
 }
 
 // ---------------------------------------------------------------------------
-// 18. LAMZU (Maya X 0x83 Feature & Thorn / Atlantis CompX)
+// 18. LAMZU (Maya X / Aurora 0x83 Feature & Thorn / Atlantis CompX)
 // ---------------------------------------------------------------------------
 
-fn query_lamzu_maya_x(receiver: &UsbReceiver, batch: &Batch) -> Option<Vec<UsbReading>> {
+// 只列无线接收器，避开同 VID 下的有线设备与 DFU 引导接口。
+const LAMZU_AURORA: &[u16] = &[
+    0x0001, 0x0003, 0x000B, 0x000C, 0x000D, 0x000E, 0x000F, 0x0010, 0x0013, 0x0015, 0x0019, 0x001B,
+    0x001E, 0x0023, 0x0027, 0x002A, 0x002B, 0x0032, 0x0036, 0x003B, 0x003F, 0x0048, 0x0054,
+];
+
+fn query_lamzu_83(receiver: &UsbReceiver, batch: &Batch) -> Option<Vec<UsbReading>> {
+    let classic = (receiver.vid, receiver.pid) == (0x373E, 0x001E);
     let col = unique_collection(&receiver.collections, |c| {
         c.interface == Some(2)
-            && (c.usage_page, c.usage) == (0xFFFF, 0x0000)
+            && c.usage_page == 0xFFFF
+            && (!classic || c.usage == 0)
             && c.feature_len == 65
             && c.supports_feature(0x00)
     })?;
     let (level, charging) = poll_feature_83(col, batch, 10, Duration::from_millis(50))?;
-    Some(vec![UsbReading::named(
-        "LAMZU Maya X",
-        Kind::Mouse,
-        level,
-        Some(charging),
-    )])
+    let mut reading = UsbReading::single(level, Some(charging)).with_kind(Kind::Mouse);
+    if classic {
+        reading.name = Some("LAMZU Maya X".into());
+    } else if level == 0 {
+        // 新接收器的休眠占位不触发低电提醒。
+        return None;
+    }
+    Some(vec![reading])
 }
 
 fn lamzu_atlantis_display_name(receiver: &UsbReceiver) -> String {
@@ -4340,12 +4412,23 @@ mod tests {
         for vid in [
             0x0461, 0x046A, 0x047F, 0x04A5, 0x054C, 0x093A, 0x0B0E, 0x0DB0, 0x0ECB, 0x10F5, 0x14A5,
             0x1915, 0x1E71, 0x2516, 0x258A, 0x25A7, 0x28DE, 0x3057, 0x3329, 0x3367, 0x33E4, 0x342D,
-            0x3434, 0x34F0, 0x3554, 0x361D, 0x36A7, 0x36B0, 0x36BC, 0x3710, 0x373E, 0x3770, 0x413C,
+            0x3434, 0x34F0, 0x3554, 0x361D, 0x36A7, 0x36B0, 0x36BC, 0x3710, 0x373E, 0x3770, 0x37B0,
+            0x413C,
         ] {
             assert!(supports_vid(vid), "missing VID {vid:04X}");
         }
         assert!(!supports_vid(0x0000));
         assert!(!supports_vid(0xFFFF));
+    }
+
+    #[test]
+    fn aurora_receivers_exclude_dfu_and_cables() {
+        for &pid in LAMZU_AURORA {
+            assert!(crate::usb::catalog::lookup_static_name(0x37B0, pid).is_some());
+        }
+        for pid in [2, 4, 8, 10, 0x0011, 0x002E] {
+            assert!(!LAMZU_AURORA.contains(&pid));
+        }
     }
 
     #[test]
