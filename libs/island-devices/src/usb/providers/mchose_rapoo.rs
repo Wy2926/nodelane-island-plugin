@@ -3,7 +3,7 @@
 //! Clean-room pure-Rust port covering:
 //! - MCHOSE inverted Feature `0x11`/`0x12` status `0x06` mice (`0x5253:*`, `3837:100A/100B/4018`,
 //!   and double-confirmed `3837:1001` K7 Ultra)
-//! - MCHOSE A5 Pro Max Feature `0x00` command `0x83` (`2023:F013/F015/F019`)
+//! - MCHOSE A5 Pro Max / AX5 Feature `0x00` command `0x83` (`2023:F013/F015/F018/F019/F024`)
 //! - MCHOSE M HUB `0x4D` / `0x0900` family:
 //!   - Activity-gated shared mouse receivers `3837:1018` (A7 V3 Ultra+ / A7 V3 Pro / K5 Ultra)
 //!     and `3837:1014` (A7 V3 Ultra+)
@@ -299,7 +299,7 @@ fn query_mchose_k7_ultra(receiver: &UsbReceiver, batch: &Batch) -> Option<UsbRea
 }
 
 // ---------------------------------------------------------------------------
-// 2. MCHOSE A5 Pro Max (0x2023: F013 / F015 / F019)
+// 2. MCHOSE A5 Pro Max / AX5 (0x2023)
 // ---------------------------------------------------------------------------
 
 fn a5_request() -> [u8; A5_REPORT_LEN] {
@@ -348,12 +348,14 @@ fn query_a5_handle(handle: &mut HidHandle, batch: &Batch) -> Option<(u8, Option<
 }
 
 fn query_mchose_a5(receiver: &UsbReceiver, batch: &Batch) -> Option<UsbReading> {
-    if !matches!(receiver.pid, 0xF013 | 0xF015 | 0xF019) {
-        return None;
-    }
-    // 1K receiver exposes two verified 0xFFFF collections; never touch 0xFFA0.
+    let routes: &[(u8, u16)] = match receiver.pid {
+        // 旧 1K 接收器依次查两个接口；新款只查下方唯一的 FFFF 无编号集合。
+        0xF013 | 0xF015 | 0xF019 => &[(1, 1), (2, 0)],
+        0xF018 | 0xF024 => &[],
+        _ => return None,
+    };
     let mut tried_any = false;
-    for (iface, usage) in [(1u8, 1u16), (2u8, 0u16)] {
+    for &(iface, usage) in routes {
         let mut matches = receiver.collections.iter().filter(|c| {
             (c.interface, c.usage_page, c.usage) == (Some(iface), 0xFFFF, usage)
                 && c.feature_len == A5_REPORT_LEN
@@ -1564,6 +1566,13 @@ fn query_rapoo_vt9_air(
 // ---------------------------------------------------------------------------
 
 fn rapoo_passive_vt_name(pid: u16) -> Option<&'static str> {
+    // 同样只接收 07 推送的 VT。1413、14A9 仍走 Gen-2，145A 是底座。
+    const VT_RECEIVERS: &[u16] = &[
+        0x1410, 0x1414, 0x1415, 0x1416, 0x1418, 0x1420, 0x1422, 0x1423, 0x1444, 0x144A, 0x144B,
+        0x1451, 0x1453, 0x1459, 0x145B, 0x145D, 0x1460, 0x1462, 0x1468, 0x146A, 0x146C, 0x146D,
+        0x146E, 0x1470, 0x1471, 0x1473, 0x1474, 0x1475, 0x1476, 0x1477, 0x1478, 0x14A1, 0x14A4,
+        0x14A5, 0x14A6, 0x14A7, 0x14A8, 0x14AA,
+    ];
     match pid {
         0x1411 => Some("雷柏 VT3S"),
         0x1412 => Some("雷柏 VT3"),
@@ -1596,6 +1605,8 @@ fn rapoo_passive_vt_name(pid: u16) -> Option<&'static str> {
         0x1B15 => Some("雷柏 VT8 Air MAX V2"),
         0x1B20 => Some("雷柏 VT2 RT V2"),
         0x1B21 => Some("雷柏 VT2 RT MASTER V2"),
+        _ if VT_RECEIVERS.contains(&pid) => crate::usb::catalog::lookup_static_name(VID_RAPOO, pid)
+            .map(|name| name.trim_end_matches(" 2.4G 鼠标接收器")),
         _ => None,
     }
 }
@@ -2231,10 +2242,14 @@ mod tests {
         assert_eq!(parse_rapoo_passive_vt(&vt3s_usb_mode), None);
         assert_eq!(parse_rapoo_passive_vt(&vt3s_24g_full), Some((94, true)));
 
-        // Verify all 31 PASSIVE_VT models are registered.
+        assert_eq!(rapoo_passive_vt_name(0x1410), Some("雷柏 VT0"));
+        assert_eq!(rapoo_passive_vt_name(0x14AA), Some("雷柏 VT9S PRO V2"));
+        for pid in [0x1413, 0x145A, 0x1472, 0x14A9] {
+            assert_eq!(rapoo_passive_vt_name(pid), None);
+        }
         let count = (0x1400u16..=0x1B30)
             .filter(|&pid| rapoo_passive_vt_name(pid).is_some())
             .count();
-        assert_eq!(count, 31);
+        assert_eq!(count, 69);
     }
 }

@@ -592,12 +592,16 @@ fn wechat_plugin_loads_previews_and_unloads_with_real_native_dll() {
     files.install_modules(&dll_dir, &["wechat"]);
     fs::create_dir_all(dir.join("wechat.store")).unwrap();
     fs::write(dir.join("wechat.store/icon.png"), ICON).unwrap();
-    fs::write(dir.join("wechat.lua"), SCRIPT).unwrap();
+    // 宿主异步启动，首个 inbox 在 UIA 初始化前发出。等顶层脚本返回后再开始预览计时。
+    let script = format!("{SCRIPT}\nisland.activity {{ id = 'ready' }}");
+    fs::write(dir.join("wechat.lua"), script).unwrap();
 
     let mut host = files.start();
-    // 先等真实 DLL 加载、空收件箱发布，避免冷启动耗尽预览的 300 ms 限额。
     assert!(matches!(next(&host), HostCommand::Upsert(s)
-        if &*s.id.id == "inbox" && s.accent.is_some_and(|c| c.role == Role::Adaptive)));
+        if s.id == ActivityId::new("wechat", "inbox") && s.accent.is_some_and(|c| c.role == Role::Adaptive)));
+    assert!(
+        matches!(next(&host), HostCommand::Upsert(s) if s.id == ActivityId::new("wechat", "ready"))
+    );
     for (ch, expected) in [
         ("inbox", "微信通知"),
         ("message", "小林"),

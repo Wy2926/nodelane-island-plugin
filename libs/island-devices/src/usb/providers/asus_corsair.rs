@@ -136,7 +136,9 @@ fn query_asus(
 ) -> Option<Vec<UsbReading>> {
     match receiver.pid {
         ROG_FALCHION_WIRELESS_PID => query_rog_falchion_wireless(receiver, batch),
-        ROG_DELTA_II_PID => query_rog_delta_ii(receiver, batch),
+        ROG_DELTA_II_PID => query_rog_delta_ii(receiver, batch, "ROG Delta II"),
+        0x1B84 => query_rog_delta_ii(receiver, batch, "ROG Pelta"),
+        0x1D41 => query_rog_delta_ii(receiver, batch, "ROG Delta II KJP"),
         ROG_CETRA_SPEEDNOVA_PID => query_rog_cetra_speednova(receiver, batch),
         ROG_RAIKIRI_II_PID => query_rog_raikiri_ii(receiver, batch),
         OMNI_PID => query_rog_omni(receiver, batch),
@@ -581,10 +583,10 @@ fn query_rog_falchion_wireless(receiver: &UsbReceiver, batch: &Batch) -> Option<
     )])
 }
 
-// --- ROG Delta II (`0B05:1AFA`) & ROG Cetra SpeedNova (`0B05:1AD3`) ---
+// --- ROG Delta II / Pelta / Cetra SpeedNova ---
 
 fn parse_rog_delta_ii_level(reply: &[u8]) -> Option<u8> {
-    if reply.len() == 64
+    if reply.len() >= 7
         && reply.starts_with(&[0xCC, 0x12, 0x07])
         && reply[5..7] != [0xFF, 0xAA]
         && (1..=100).contains(&reply[6])
@@ -596,7 +598,7 @@ fn parse_rog_delta_ii_level(reply: &[u8]) -> Option<u8> {
 }
 
 fn parse_rog_delta_ii_charging(reply: &[u8]) -> Option<bool> {
-    if reply.len() == 64 && reply.starts_with(&[0xCC, 0x12, 0x08]) {
+    if reply.len() >= 7 && reply.starts_with(&[0xCC, 0x12, 0x08]) {
         match reply[5] {
             0 => Some(false),
             1 => Some(true),
@@ -607,13 +609,29 @@ fn parse_rog_delta_ii_charging(reply: &[u8]) -> Option<bool> {
     }
 }
 
-fn query_rog_delta_ii(receiver: &UsbReceiver, batch: &Batch) -> Option<Vec<UsbReading>> {
+fn query_rog_delta_ii(
+    receiver: &UsbReceiver,
+    batch: &Batch,
+    name: &str,
+) -> Option<Vec<UsbReading>> {
+    let classic = receiver.pid == ROG_DELTA_II_PID;
     let col = unique_collection(&receiver.collections, |c| {
-        c.interface == Some(3)
-            && (c.usage_page, c.usage) == (0xFF00, 0x0001)
-            && (c.input_len, c.output_len) == (64, 64)
-            && c.supports_pair(0xCC, 0xCC)
+        (c.usage_page, c.usage) == (0xFF00, 1)
+            && (!classic
+                || (c.interface == Some(3)
+                    && (c.input_len, c.output_len) == (64, 64)
+                    && c.supports_pair(0xCC, 0xCC)))
     })?;
+    // Delta II 原版固定 MI_03、64 字节；Pelta 和 KJP 的 CC 长度由厂商集合给出。
+    if !classic
+        && (col.input_len < 7
+            || col.output_len < 5
+            || col.unique_input_id() != Some(0xCC)
+            || col.unique_output_id() != Some(0xCC))
+    {
+        return None;
+    }
+    let complete = |r: &[u8]| r.len() == col.input_len && (classic || r[3..5] == [0, 0]);
     let mut handle = col.open_read_write()?;
     let level = query_interrupt_battery(
         &mut handle,
@@ -622,7 +640,7 @@ fn query_rog_delta_ii(receiver: &UsbReceiver, batch: &Batch) -> Option<Vec<UsbRe
         4,
         8,
         Duration::from_millis(300),
-        parse_rog_delta_ii_level,
+        |r| parse_rog_delta_ii_level(r).filter(|_| complete(r)),
     )?;
     let charging = query_interrupt_battery(
         &mut handle,
@@ -631,10 +649,10 @@ fn query_rog_delta_ii(receiver: &UsbReceiver, batch: &Batch) -> Option<Vec<UsbRe
         4,
         8,
         Duration::from_millis(300),
-        parse_rog_delta_ii_charging,
+        |r| parse_rog_delta_ii_charging(r).filter(|_| complete(r)),
     );
     Some(vec![UsbReading::named(
-        "ROG Delta II",
+        name,
         Kind::Headphones,
         level,
         charging,

@@ -1,6 +1,6 @@
 //! Razer wireless battery protocols (`VID 0x1532`):
 //! - OpenRazer 90-byte Feature Report protocol (mice, keyboards, docks, HyperSpeed multi-device dongles)
-//! - BlackShark V2 Pro (2020) (`0x0528`) 64-byte Feature Report `0xFF`
+//! - BlackShark V2 Pro (2020) / Nari Essential (`0x0528` / `0x051E`) 64-byte Feature Report `0xFF`
 //! - BlackShark V2 Pro (2023) (`0x0555`, `0x0556`, `0x0557`, `0x0583`) 64-byte Report `0x02` `"PA"` protocol
 //! - BlackShark V2 HyperSpeed (`0x0565`, `0x056E`) & Kraken V4 (`0x056C`, `0x056B`) MediaTek `0xFF14` Report `0x02`
 //! - BlackShark V3 (`0x057A`) & BlackShark V3 Pro (`0x0577`) rate-limited `0xFF14` Report `0x02`
@@ -1269,6 +1269,10 @@ fn query_openrazer(
 
     let candidates = ranked_openrazer_collections(receiver);
     if candidates.is_empty() {
+        // 只在没有旧版 91 字节通道时选用 Nari 的 FF/64 协议，查询失败不换协议。
+        if receiver.pid == 0x051E {
+            return query_blackshark_2020(receiver, batch);
+        }
         return None;
     }
 
@@ -1606,7 +1610,7 @@ fn query_openrazer_multislot(
 }
 
 // ============================================================================
-// 2. BlackShark V2 Pro (2020) — `1532:0528` (64-byte Feature Report 0xFF)
+// 2. BlackShark V2 Pro (2020) / Nari Essential (64-byte Feature Report 0xFF)
 // ============================================================================
 
 const BS2020_REPORT_ID: u8 = 0xFF;
@@ -1665,9 +1669,16 @@ fn parse_bs2020_reply(data: &[u8]) -> Option<Bs2020Parsed> {
 
 fn query_blackshark_2020(receiver: &UsbReceiver, batch: &Batch) -> Option<Vec<UsbReading>> {
     let req = build_bs2020_request();
-    for col in &receiver.collections {
-        if col.usage_page != 0xFF00
-            || col.usage != 0x0001
+    let nari = receiver.pid == 0x051E;
+    let cols = receiver
+        .collections
+        .iter()
+        .filter(|c| (c.usage_page, c.usage) == (0xFF00, 1));
+    if nari && cols.clone().count() != 1 {
+        return None;
+    }
+    for col in cols {
+        if (nari && (col.interface, col.col) != (Some(3), Some(3)))
             || col.feature_len != BS2020_REPORT_LEN
             || !col.supports_feature(BS2020_REPORT_ID)
         {
@@ -1691,14 +1702,23 @@ fn query_blackshark_2020(receiver: &UsbReceiver, batch: &Batch) -> Option<Vec<Us
             };
             match parse_bs2020_reply(&data) {
                 Some(Bs2020Parsed::Online { battery, charging }) => {
+                    // Nari 充电时只显示充电状态，放电时不采用零值占位。
+                    if nari && charging != Some(true) && battery.is_none_or(|b| b == 0) {
+                        return None;
+                    }
                     return Some(vec![single_device_reading(
                         receiver,
-                        "Razer BlackShark V2 Pro (2020)",
+                        if nari {
+                            "Razer Nari Essential"
+                        } else {
+                            "Razer BlackShark V2 Pro (2020)"
+                        },
                         Kind::Headphones,
                         battery,
                         charging,
                     )]);
                 }
+                _ if nari => return None,
                 Some(Bs2020Parsed::Offline) if Instant::now() >= deadline => return None,
                 _ => {
                     if Instant::now() >= deadline {
