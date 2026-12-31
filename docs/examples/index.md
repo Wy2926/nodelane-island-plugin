@@ -24,6 +24,10 @@ Copy-Item .\sdk\examples\pomodoro.lua .\target\examples\
 
 `plugins/fluxdown/` 按本机分段位置绘制下载进度，支持按任务暂停、继续及完成或失败提醒。见[安装、配置和离线验证](fluxdown.md)。
 
+## AI 工作桥
+
+`plugins/ai-bridge/` 让本机 AI 用回环 HTTP 把任务、进度和待确认推到岛上：胶囊显示当前工作，展开体第一页是列表，第二页把 AI 停下来等「批准」「拒绝」，第三页显示豆包接入状态与额度。见[装配、端点与待确认流程](ai-bridge.md)。
+
 ## 随手记
 
 宿主 0.4.15 起可[导入](../guide/publish.md#本地导入) `packages/notes-0.2.5.island`。用 Debug 或 `dev-tools` 宿主联调 `ui.text_editor` 时，复制入口和图标：
