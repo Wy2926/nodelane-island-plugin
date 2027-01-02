@@ -1522,7 +1522,7 @@ fn mcp_writes_reach_the_running_calendar_through_the_public_protocol() {
         }
         panic!("日历未更新为 {expected}");
     };
-    let original = calendar("2026.12");
+    let original = calendar("当天暂无待办");
     let created = tool(
         &host,
         "create",
@@ -1530,19 +1530,19 @@ fn mcp_writes_reach_the_running_calendar_through_the_public_protocol() {
     )
     .unwrap();
     let updated = calendar("送样");
-    assert!(inbox::labels(&updated).contains(&"23:58"));
-    let summary = button(&updated, "查看12月28日待办");
+    let labels = inbox::labels(&updated);
+    for text in ["23:58", "送样", "随手记"] {
+        assert!(labels.contains(&text), "日历缺少 {text}");
+    }
+    assert!(!labels.iter().any(|t| t.contains("内部信息")));
+    let day = button(&updated, "12月28日 二十 · 待办 1 项");
     assert!(host.route(StageEvent::Click {
         serial: 1,
         owner: Owner::Activity(clock_id.clone()),
-        node: summary.id.clone(),
-        path: summary.path.clone(),
+        node: day.id.clone(),
+        path: day.path.clone(),
         toggle: None,
     }));
-    let list = calendar("随手记");
-    assert!(inbox::labels(&list).contains(&"23:58"));
-    assert!(inbox::labels(&list).contains(&"送样"));
-    assert!(!inbox::labels(&list).iter().any(|t| t.contains("内部信息")));
     tool(
         &host,
         "update",
@@ -1557,10 +1557,9 @@ fn mcp_writes_reach_the_running_calendar_through_the_public_protocol() {
         json!({"id":created["item"]["id"], "done":true}),
     )
     .unwrap();
-    assert_eq!(
-        inbox::labels(&calendar("2026.12")),
-        inbox::labels(&original)
-    );
+    let cleared = calendar("当天暂无待办");
+    assert_eq!(inbox::labels(&cleared), inbox::labels(&original));
+    button(&cleared, "12月28日 二十");
     assert_eq!(host.unload("clock"), UnloadResult::Exited);
     assert_eq!(host.unload("notes"), UnloadResult::Exited);
 }

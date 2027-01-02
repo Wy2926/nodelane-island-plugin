@@ -3,7 +3,7 @@
 @id          clock
 @name        系统时间
 @description 常驻显示系统时间，支持多种预设与自定义占位符模板。展开日历查看各来源的待办、农历和节气调休，翻页查看节日倒计时，节日当天自动切换主题皮肤
-@version     0.3.0
+@version     0.3.1
 @author      NodeLane
 @api         1
 @min_host    0.5.1
@@ -242,7 +242,7 @@ default = true
 [calendar_view]
 type = "select"
 label = "展开首页日历视图样式"
-description = "三周大格同时直观展示上下双行公农历、节气、节日与休/班角标；整月模式在单屏展示当月全部日期。"
+description = "左侧可看三周或整月，日期下方显示农历、节气或节日。选中日期，右侧同步显示当天的待办和班休信息。"
 default = "three_weeks"
 style = "dropdown"
 options = [
@@ -274,7 +274,7 @@ default = true
 ==Channels==
 [clock]
 label = "系统时间与日历"
-description = "常驻显示系统时间与历法信息。展开日历点选带圆点的日期，点击待办摘要查看当天清单。次页浏览节假日倒计时。"
+description = "展开后左侧看日历，右侧看所选日期的待办。圆点标记有待办的日期。滚动翻页可查看节日和纪念日倒计时。"
 kind = "activity"
 resident = "always"
 
@@ -347,7 +347,6 @@ local is_expanded = false
 local current_page = 1
 local runtime_focus_id = nil
 local cal_year, cal_month, cal_week_offset, cal_selected_jdn = nil, nil, 0, nil
-local agenda_page = false
 local cd_offset = 0
 local last_chime_key = nil
 
@@ -491,6 +490,29 @@ local function maybe_sync_browsed_year(st)
   end
 end
 
+local function calendar_home()
+  cal_year, cal_month, cal_week_offset, cal_selected_jdn = nil, nil, 0, nil
+end
+
+local function turn_calendar(step)
+  local st = act.state
+  if cfg.calendar_view == "full_month" then
+    local n = st.cal_year * 12 + st.cal_month - 1 + step
+    local y, m = math.floor(n / 12), n % 12 + 1
+    if y < 1901 or y > 2100 then return end
+    if y == st.snap.year and m == st.snap.month then
+      calendar_home()
+    else
+      cal_year, cal_month, cal_selected_jdn = y, m, cal.to_jdn(y, m, 1)
+    end
+  else
+    cal_week_offset = math.max(-200, math.min(200, cal_week_offset + step))
+    cal_selected_jdn = nil
+  end
+  refresh_all(false)
+  maybe_sync_browsed_year(act.state)
+end
+
 local handlers = {
   on_page_change = function(page)
     current_page = page
@@ -518,48 +540,20 @@ local handlers = {
     refresh_all(false)
   end,
   on_agenda_page = function(page)
-    agenda_page = page
     act:set { agenda_page = page }
   end,
-  on_cal_prev = function()
-    local st = act and act.state
-    if not st then return end
-    if cfg.calendar_view == "full_month" then
-      local y, m = st.cal_year, st.cal_month - 1
-      if m < 1 then m = 12; y = math.max(1901, y - 1) end
-      cal_year, cal_month = y, m
-      cal_selected_jdn = (y == st.snap.year and m == st.snap.month) and nil or cal.to_jdn(y, m, 1)
-    else
-      cal_week_offset = math.max(-200, cal_week_offset - 1)
-    end
-    refresh_all(false)
-    maybe_sync_browsed_year(act and act.state)
-  end,
-  on_cal_next = function()
-    local st = act and act.state
-    if not st then return end
-    if cfg.calendar_view == "full_month" then
-      local y, m = st.cal_year, st.cal_month + 1
-      if m > 12 then m = 1; y = math.min(2100, y + 1) end
-      cal_year, cal_month = y, m
-      cal_selected_jdn = (y == st.snap.year and m == st.snap.month) and nil or cal.to_jdn(y, m, 1)
-    else
-      cal_week_offset = math.min(200, cal_week_offset + 1)
-    end
-    refresh_all(false)
-    maybe_sync_browsed_year(act and act.state)
-  end,
+  on_cal_prev = function() turn_calendar(-1) end,
+  on_cal_next = function() turn_calendar(1) end,
   on_cal_today = function()
-    cal_year, cal_month, cal_week_offset, cal_selected_jdn = nil, nil, 0, nil
+    calendar_home()
     refresh_all(false)
   end,
   on_cal_select = function(y, m, jdn)
     local st = act and act.state
-    if st and cal_selected_jdn == jdn and jdn ~= st.snap.jdn then
-      -- 再次点击同一已选非今日日期，便捷取消选中回到今日读数
-      cal_selected_jdn = nil
+    if st and (jdn == st.snap.jdn or cal_selected_jdn == jdn) then
+      calendar_home()
     else
-      cal_selected_jdn = (st and jdn == st.snap.jdn) and nil or jdn
+      cal_selected_jdn = jdn
       if cfg.calendar_view == "full_month" then
         cal_year, cal_month = y, m
       end
@@ -594,8 +588,7 @@ end
 
 local schedule_next
 local function update_agenda(days)
-  if not days[act.state.grid.selected.jdn] then agenda_page = false end
-  act:set { agenda = days, agenda_page = agenda_page }
+  act:set { agenda = days, agenda_page = days[act.state.grid.selected.jdn] and act.state.agenda_page or 1 }
 end
 
 refresh_all = function(is_tick)
@@ -604,8 +597,9 @@ refresh_all = function(is_tick)
   local grid = is_expanded and views.calendar_grid(next_state, cfg)
   next_state.grid = grid
   next_state.agenda = grid and agenda.show(grid.weeks, next_state.snap.jdn, update_agenda)
-  if not grid or not next_state.agenda[grid.selected.jdn] then agenda_page = false end
-  next_state.agenda_page = agenda_page
+  local previous = act and act.state.grid
+  next_state.agenda_page = grid and previous and grid.selected.jdn == previous.selected.jdn
+    and act.state.agenda_page or 1
   local skin = skins.resolve(next_state.snap, cfg)
   local accent = skins.accent(next_state.snap, cfg)
   local skin_sig = table.concat({
@@ -727,13 +721,14 @@ island.on("presentation", function(id, mode)
   is_expanded = next_exp
   if not is_expanded then
     agenda.close()
-    cal_year, cal_month, cal_week_offset, cal_selected_jdn = nil, nil, 0, nil
+    calendar_home()
     cd_offset = 0
   end
   refresh_all(false)
 end)
 
 island.on("settings", function(next_cfg)
+  if next_cfg and next_cfg.calendar_view ~= cfg.calendar_view then calendar_home() end
   cfg = next_cfg or {}
   local next_sync_enabled = (cfg.sync_holidays ~= false)
   if cfg.focus_festival ~= last_focus_setting then

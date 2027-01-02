@@ -957,16 +957,14 @@ local function build_day_cell(j, today_jdn, sel_jdn, ref_y, ref_m)
   }
 end
 
-function M.inspect_day(jdn, today_jdn)
-  return build_day_cell(jdn, today_jdn, jdn, nil, nil)
-end
-
 -- 生成三周全景双历矩阵（3 行 × 7 列 = 21 天：默认本周 + 未来两周，翻页步进 3 周）
 function M.three_weeks_grid(today_jdn, page_offset, week_start_sunday, selected_jdn)
   local today_w = M.weekday(today_jdn)
   local lead = week_start_sunday and (today_w % 7) or (today_w - 1)
   local start_jdn = (today_jdn - lead) + (page_offset or 0) * 21
+  -- 跨页后默认选中可见首周的同一星期，右栏始终对应网格中的一天。
   local sel_jdn = selected_jdn or today_jdn
+  if sel_jdn < start_jdn or sel_jdn >= start_jdn + 21 then sel_jdn = start_jdn + lead end
 
   local weeks, selected_cell = {}, nil
   for row = 1, 3 do
@@ -983,13 +981,10 @@ function M.three_weeks_grid(today_jdn, page_offset, week_start_sunday, selected_
   local c_first = weeks[1][1]
   local c_last = weeks[3][7]
   local span_Months = (c_first.year ~= c_last.year) or (c_first.month ~= c_last.month)
-  local range_label
-  if c_first.year == c_last.year and c_first.month == c_last.month then
-    range_label = string.format("%04d.%02d", c_first.year, c_first.month)
-  elseif c_first.year == c_last.year then
-    range_label = string.format("%04d.%02d–%02d", c_first.year, c_first.month, c_last.month)
-  else
-    range_label = string.format("%04d.%02d–%02d.%02d", c_first.year, c_first.month, c_last.year % 100, c_last.month)
+  local range_label = ("%d年%d月"):format(c_first.year, c_first.month)
+  if span_Months then
+    local year = c_first.year ~= c_last.year and (c_last.year .. "年") or ""
+    range_label = range_label .. " – " .. year .. c_last.month .. "月"
   end
 
   return {
@@ -999,11 +994,11 @@ function M.three_weeks_grid(today_jdn, page_offset, week_start_sunday, selected_
       and { "日", "一", "二", "三", "四", "五", "六" }
       or { "一", "二", "三", "四", "五", "六", "日" },
     weeks = weeks,
-    selected = selected_cell or build_day_cell(sel_jdn, today_jdn, sel_jdn, nil, nil),
+    selected = selected_cell,
   }
 end
 
--- 生成单页整月矩阵（5 或 6 行 × 7 列，自动裁剪全属下月的冗余第 6 行）
+-- 固定六周，翻月时保持日期行高和相邻月份的查询范围稳定。
 function M.month_grid(y, m, today_jdn, week_start_sunday, selected_jdn)
   local first_jdn = M.to_jdn(y, m, 1)
   local first_w = M.weekday(first_jdn)
@@ -1031,6 +1026,7 @@ function M.month_grid(y, m, today_jdn, week_start_sunday, selected_jdn)
   return {
     year = y,
     month = m,
+    range_label = ("%d年%d月"):format(y, m),
     headers = week_start_sunday
       and { "日", "一", "二", "三", "四", "五", "六" }
       or { "一", "二", "三", "四", "五", "六", "日" },

@@ -30,7 +30,7 @@ Copy-Item .\sdk\examples\pomodoro.lua .\target\examples\
 
 ## 随手记
 
-使用带有 `ui.wheel_picker`、插件协作和本机 MCP 的宿主 0.5.1 [导入](../guide/publish.md#本地导入)随手记 0.3.4。也可将系统时间 0.3.0 一起装入独立开发目录，验证[待办协作协议](../protocols/todo.md)。
+使用带有 `ui.wheel_picker`、插件协作和本机 MCP 的宿主 0.5.1 [导入](../guide/publish.md#本地导入)随手记 0.3.4。也可将系统时间 0.3.1 一起装入独立开发目录，验证[待办协作协议](../protocols/todo.md)。
 
 ```powershell
 cargo build --locked -p island-json

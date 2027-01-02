@@ -225,37 +225,6 @@ local function build_leading_glyph(snap, cfg, palette)
   return analog_dial(snap, cfg.analog_seconds == true, 18, palette)
 end
 
--- 生成选中日期的直观状态说明（当日显示节气与最近节日倒计时，点选其他日显示该日公农历、节日休假与距今天数）
-local function format_selected_summary(sel, snap, focused)
-  if not sel or sel.jdn == snap.jdn then
-    local term_part = snap.today_term and ("今日" .. snap.today_term.name)
-      or (snap.season_note or (snap.term_window.current.name .. "第" .. (snap.term_window.days_since + 1) .. "天"))
-    if focused then
-      local cd = focused.days_left == 0 and ("今天" .. focused.name)
-        or (focused.days_left == 1 and ("明天" .. focused.name) or ("距" .. focused.name .. " " .. focused.days_left .. "天"))
-      return term_part .. "  ·  " .. cd, false
-    end
-    return term_part, false
-  end
-
-  local d = sel.delta_days
-  local dist = d == 1 and "明天"
-    or (d == -1 and "昨天" or (d > 0 and (d .. "天后") or ("已过" .. (-d) .. "天")))
-  local fest = (sel.festivals[1] and sel.festivals[1].name)
-    or (sel.term and sel.term.name)
-    or nil
-  local work = sel.holiday_span or (sel.work_tag == "休" and "休假" or (sel.work_tag == "班" and "补班" or nil))
-
-  local parts = {
-    string.format("%d/%d %s", sel.month, sel.day, sel.wday_short),
-    sel.lunar.month_day_name,
-  }
-  if fest and fest ~= sel.lunar.month_day_name then parts[#parts + 1] = fest end
-  if work then parts[#parts + 1] = work end
-  parts[#parts + 1] = dist
-  return table.concat(parts, " · "), true
-end
-
 local function sub_label_color(cell, accent)
   if not cell.in_month then return color.disabled end
   if cell.sub_kind == "statutory" then return CORAL end
@@ -279,25 +248,35 @@ local function date_outline(g, x, y, w, h, corner, width, ink)
   g:path(points, { closed = true, width = width, color = ink })
 end
 
+-- XL 左右各 24、上下各 20，顶行 54、行距 16，正文两页共用 648 × 276。
+local body_h, head_h, detail_w, gutter = 276, 54, 220, 18
+local day_w, gap_x, grid_h = 56, 3, 216
+local calendar_w = 7 * day_w + 6 * gap_x
+local expanded_size = { tier = "xl", w = 48 + calendar_w + gutter + detail_w, h = 40 + head_h + 16 + body_h }
+
+local panel_bg = ui.canvas(detail_w, body_h, function(g)
+  g:rect(0, 0, detail_w, body_h, { corner = 18, color = C.adaptive("#FFFFFF10", { usage = "fill" }) })
+end)
+
+local function split_page(key, left, right)
+  return ui.hstack { key = key, frame = { w = "fill", h = body_h }, spacing = gutter, left,
+    ui.zstack { frame = { w = "fill", h = body_h }, panel_bg, right },
+  }
+end
+
 local function date_content(cell, accent, month, show_month)
-  local tag = cell.work_tag
-  local tag_color = tag == "休" and GREEN or tag == "班" and AMBER
-  if month then
-    return ui.hstack {
-      spacing = 3,
-      ui.text(tostring(cell.day), { style = "caption", transition = "none",
-        color = cell.in_month and color.primary or color.disabled }),
-      ui.text(tag or cell.sub_text, { style = "caption", transition = "none",
-        color = cell.in_month and tag_color or sub_label_color(cell, accent) }),
-    }
-  end
+  local ink = not cell.in_month and color.disabled
+    or cell.is_today and accent or cell.is_weekend and color.secondary or color.primary
   local day = show_month and (cell.month .. "/" .. cell.day) or tostring(cell.day)
-  local spans = { { text = day, color = not cell.is_today and cell.is_weekend and color.secondary or color.primary } }
-  if tag then spans[2] = { text = " " .. tag, color = tag_color } end
+  local spans = { { text = day, color = ink } }
+  if cell.work_tag and cell.in_month then
+    spans[2] = { text = " " .. cell.work_tag, color = cell.work_tag == "休" and GREEN or AMBER }
+  end
   return ui.vstack {
-    spacing = 0,
-    ui.text(spans, { style = "metric", transition = "none" }),
-    ui.text(cell.full_sub, { style = "caption", color = sub_label_color(cell, accent), transition = "none" }),
+    spacing = month and 0 or 3,
+    ui.text(spans, { style = month and "metric" or "title", transition = "none" }),
+    ui.text(month and cell.sub_text or cell.full_sub, {
+      style = "caption", color = sub_label_color(cell, accent), transition = "none" }),
   }
 end
 
@@ -315,339 +294,77 @@ local function day_name(cell)
   return ("%d月%d日"):format(cell.month, cell.day)
 end
 
-local function agenda_summary(cell, rows, accent, change)
-  local first = rows[1]
-  local summary = ui.hstack {
-    spacing = 5,
-    first.time and ui.text(first.time, { style = "caption", color = accent, shrink = false }) or nil,
-    ui.text(first.title, { style = "caption", color = color.primary, layout_priority = -1 }),
-    #rows > 1 and ui.text("另 " .. (#rows - 1) .. " 项", { style = "caption", color = accent, shrink = false }) or nil,
-    ui.symbol("ChevronRight", { size = 10, color = accent, shrink = false }),
-  }
-  return ui.button(summary, function() change(1) end, {
-    key = "agenda:" .. cell.jdn, frame = { h = 20 }, style = "plain", layout_priority = -1,
-    accessible_name = "查看" .. day_name(cell) .. "待办",
+local function arrow(key, left, name, action)
+  return ui.button(ui.symbol(left and "ChevronLeft" or "ChevronRight", { size = 13 }), action, {
+    key = key, accessible_name = name, frame = { w = 28, h = 28 }, shrink = false, disabled = not action,
   })
 end
 
--- 当前日历页内查看当天清单，保留原有翻页手势和倒计时页。
-local function agenda_list(cell, rows, page, accent, change)
-  local pages = math.ceil(#rows / 4)
-  page = math.min(page, pages)
-  local function arrow(key, symbol, name, target)
-    return ui.button(ui.symbol(symbol, { size = 12, color = color.secondary }), function() change(target) end, {
-      key = key, accessible_name = name, frame = { w = 28, h = 24 },
-      disabled = target and (target < 1 or target > pages) or false,
-    })
-  end
-  local list = { key = "calendar", spacing = 3, frame = { w = 431, h = 140 },
-    ui.hstack { frame = { w = "fill", h = 24 }, spacing = 8,
-      arrow("agenda_back", "ChevronLeft", "返回日历", false),
-      ui.text(day_name(cell) .. " · " .. #rows .. " 项待办", { style = "label" }),
+local function day_distance(d)
+  if d == 0 then return "今天" end
+  if d == 1 then return "明天" end
+  if d == -1 then return "昨天" end
+  return d > 0 and (d .. "天后") or (-d .. "天前")
+end
+
+local function day_detail(cell)
+  local parts = { "农历" .. cell.lunar.month_day_name }
+  local festival = cell.festivals[1]
+  if festival then parts[#parts + 1] = festival.name end
+  if cell.term and (not festival or festival.name ~= cell.term.name) then parts[#parts + 1] = cell.term.name end
+  local work = cell.holiday_span or (cell.work_tag == "休" and "休假" or cell.work_tag == "班" and "补班")
+  if work then parts[#parts + 1] = work end
+  return table.concat(parts, " · ")
+end
+
+-- 和日历共用一页，只切换右栏的组次，滚轮仍用于日历和倒计时之间的翻页。
+local function agenda_panel(cell, rows, page, accent, change, focused)
+  local panel = {
+    frame = { w = "fill", h = body_h }, padding = { x = 16, y = 12 },
+    spacing = 4, align = "start",
+    ui.hstack { frame = { w = "fill", h = 24 }, spacing = 6,
+      ui.text(day_name(cell) .. "  " .. cell.wday_short, { style = "title" }),
       ui.spacer(),
-      pages > 1 and arrow("agenda_prev", "ChevronLeft", "上一组待办", page - 1) or nil,
-      pages > 1 and ui.text(page .. " / " .. pages, { style = "caption", color = color.secondary }) or nil,
-      pages > 1 and arrow("agenda_next", "ChevronRight", "下一组待办", page + 1) or nil,
+      ui.text(day_distance(cell.delta_days), { style = "subtitle", color = accent }),
     },
+    ui.text(day_detail(cell), { style = "caption", color = color.secondary, scroll = { mode = "bounce" } }),
+  }
+  if not rows or #rows == 0 then
+    panel[3] = ui.spacer()
+    panel[4] = ui.vstack { frame = { w = "fill" }, spacing = 10,
+      ui.symbol("Calendar", { size = 28, color = color.tertiary }),
+      ui.text("当天暂无待办", { style = "subtitle" }),
+    }
+    panel[5] = ui.spacer()
+    if focused and cell.is_today then
+      local next_label = focused.days_left == 0 and ("今天是" .. focused.name)
+        or ("距" .. focused.name .. " " .. focused.days_left .. "天")
+      panel[6] = ui.text(next_label, { style = "subtitle", color = accent })
+    end
+    return ui.vstack(panel)
+  end
+
+  local pages = math.ceil(#rows / 4)
+  page = math.min(page or 1, pages)
+  panel[3] = ui.hstack { frame = { w = "fill", h = 28 }, spacing = 6,
+    ui.text(#rows .. " 项待办", { style = "subtitle", color = color.secondary }),
+    ui.spacer(),
+    pages > 1 and arrow("agenda_prev", true, "上一组待办", page > 1 and function() change(page - 1) end or nil) or nil,
+    pages > 1 and ui.text(page .. "/" .. pages, { style = "caption" }) or nil,
+    pages > 1 and arrow("agenda_next", false, "下一组待办", page < pages and function() change(page + 1) end or nil) or nil,
   }
   for i = (page - 1) * 4 + 1, math.min(#rows, page * 4) do
     local item = rows[i]
-    list[#list + 1] = ui.hstack { frame = { w = "fill", h = 25 }, spacing = 10,
-      ui.text(item.time or "全天", { style = "metric", color = accent, frame = { w = 50 }, shrink = false }),
-      ui.text(item.title, { frame = { w = "fill" }, scroll = { mode = "bounce", delay_ms = 1000 } }),
-      ui.text(item.source, { style = "caption", color = color.secondary, frame = { max_w = 120 } }),
-    }
-  end
-  if #list < 5 then list[#list + 1] = ui.spacer() end
-  return ui.vstack(list)
-end
-
--- 三周大格与整月紧凑模式共用工具栏、底图与全格命中；跨月时仅整月模式淡出邻月。
-local function page_calendar(state, cfg, seed, accent, handlers)
-  local snap = state.snap
-  local month = cfg.calendar_view == "full_month"
-  local cal_y = state.cal_year or snap.year
-  local cal_m = state.cal_month or snap.month
-  local sel_jdn = state.cal_selected_jdn or snap.jdn
-  local page_off = state.cal_week_offset or 0
-  local grid = state.grid or M.calendar_grid(state, cfg)
-  local days = handlers and handlers.on_agenda_page and state.agenda or {}
-  local selected = days[grid.selected.jdn]
-  if selected and state.agenda_page then
-    return agenda_list(grid.selected, selected, state.agenda_page, accent, handlers.on_agenda_page)
-  end
-  local row_count = #grid.weeks
-
-  local at_home = sel_jdn == snap.jdn and (month and cal_y == snap.year and cal_m == snap.month
-    or not month and page_off == 0)
-  local summary_txt, is_inspecting = format_selected_summary(grid.selected, snap, state.focused)
-
-  local prev_fn = handlers and handlers.on_cal_prev or nil
-  local next_fn = handlers and handlers.on_cal_next or nil
-  local today_fn = (not at_home and handlers and handlers.on_cal_today) or nil
-
-  local cw, gx = 59, 3
-  local ch, gy = month and 16.5 or 33, month and 1 or 2.5
-  local total_w = 7 * cw + 6 * gx -- 431
-  local total_h = row_count * ch + (row_count - 1) * gy
-  local corner = month and 6 or 8.5
-  local today_fill = with_alpha(seed, month and 0.26 or 0.24)
-  local today_edge = C.adaptive(seed, { usage = "stroke" })
-  local selected_edge = C.adaptive(month and "#FFFFFF99" or "#FFFFFFA8", { usage = "stroke" })
-
-  local toolbar = ui.hstack {
-    frame = { w = total_w, h = 20 },
-    spacing = 3,
-    align = "center",
-    ui.button(ui.symbol("ChevronLeft", { size = 11, color = color.secondary }), prev_fn, {
-      key = "cal_prev", disabled = not prev_fn, shrink = false,
-      frame = { w = 22, h = 20 }, accessible_name = month and "上一个月" or "上一页日历",
-    }),
-    ui.button(ui.symbol("ChevronRight", { size = 11, color = color.secondary }), next_fn, {
-      key = "cal_next", disabled = not next_fn, shrink = false,
-      frame = { w = 22, h = 20 }, accessible_name = month and "下一个月" or "下一页日历",
-    }),
-    ui.button(
-      ui.text("今", { style = "caption", color = at_home and color.disabled or accent, transition = "none" }),
-      today_fn,
-      {
-        key = "cal_today", disabled = not today_fn, shrink = false,
-        frame = { w = 24, h = 20 }, accessible_name = "回到今天",
-      }
-    ),
-    ui.text(month and string.format("%04d.%02d", cal_y, cal_m) or grid.range_label, {
-      key = "cal_range",
-      style = "metric",
-      padding = { left = 4 },
-      shrink = false,
-      transition = "none",
-    }),
-    ui.spacer(4),
-    selected and agenda_summary(grid.selected, selected, accent, handlers.on_agenda_page) or ui.text(summary_txt, {
-      key = "cal_summary",
-      style = "caption",
-      color = is_inspecting and accent or color.secondary,
-      layout_priority = -1,
-      transition = "none",
-    }),
-  }
-
-  local head_cols = { spacing = gx }
-  for i, hname in ipairs(grid.headers) do
-    local wknd = (hname == "六" or hname == "日")
-    head_cols[i] = ui.zstack {
-      frame = { w = cw, h = 14 },
-      ui.text(hname, { style = "caption", color = wknd and color.secondary or color.tertiary }),
-    }
-  end
-
-  local dot = icon_color(seed)
-  local tiles_bg = ui.canvas(total_w, total_h, function(g)
-    for r = 1, row_count do
-      for c = 1, 7 do
-        local cell = grid.weeks[r][c]
-        local x = (c - 1) * (cw + gx)
-        local y = (r - 1) * (ch + gy)
-        if cell.is_today then
-          g:rect(x, y, cw, ch, { corner = corner, color = today_fill })
-          date_outline(g, x, y, cw, ch, corner, month and 1.2 or 1.4, today_edge)
-        elseif cell.is_selected then
-          g:rect(x, y, cw, ch, { corner = corner, color = "#FFFFFF1C" })
-          date_outline(g, x, y, cw, ch, corner, month and 1.2 or 1.3, selected_edge)
-        elseif cell.in_month and cell.work_tag == "休" then
-          g:rect(x, y, cw, ch, { corner = corner, color = "#30D15817" })
-        elseif cell.in_month and cell.work_tag == "班" then
-          g:rect(x, y, cw, ch, { corner = corner, color = "#FF9F0A17" })
-        elseif not month then
-          g:rect(x, y, cw, ch, { corner = corner, color = "#FFFFFF09" })
-        end
-        if days[cell.jdn] then disc(g, x + cw - 5, y + 5, month and 1.8 or 2.2, dot) end
-      end
-    end
-  end, { key = month and "cal_month_bg" or "cal_tiles_bg", transition = "none" })
-
-  local rows = { spacing = gy }
-  local can_click = handlers and handlers.on_cal_select ~= nil
-  for r = 1, row_count do
-    local cols = { spacing = gx }
-    for c = 1, 7 do
-      local cell = grid.weeks[r][c]
-      local show_month = grid.span_months and (cell.day == 1 or (r == 1 and c == 1))
-      local inner = date_content(cell, accent, month, show_month)
-      local slot_key = string.format(month and "cm:%d:%d" or "c3:%d:%d", r, c)
-      if can_click then
-        local day = days[cell.jdn]
-        local label = day_name(cell) .. " " .. (month and cell.sub_text or cell.full_sub)
-        cols[c] = ui.button(inner, function()
-          handlers.on_cal_select(cell.year, cell.month, cell.jdn)
-        end, {
-          key = slot_key,
-          style = "plain",
-          coverage = "bounds",
-          frame = { w = cw, h = ch },
-          accessible_name = label .. (day and (" · 待办 " .. #day .. " 项") or ""),
-        })
-      else
-        cols[c] = ui.zstack { key = slot_key, frame = { w = cw, h = ch }, inner }
-      end
-    end
-    rows[r] = ui.hstack(cols)
-  end
-
-  return ui.vstack {
-    key = "calendar",
-    spacing = 1,
-    toolbar,
-    ui.hstack(head_cols),
-    ui.zstack {
-      frame = { w = total_w, h = total_h },
-      tiles_bg,
-      ui.vstack(rows),
-    },
-  }
-end
-
--- 次页（Page 2）：节假日与自定义纪念日倒计时看板 + 底部翻组选择条
-local function page_countdown(state, cfg, accent, handlers)
-  local events = state.events or {}
-  local focused = state.focused
-  if not focused then
-    return ui.vstack {
-      key = "countdown",
-      spacing = 6,
-      align = "start",
-      ui.text("暂无启用的节假日或倒计时目标", { style = "title" }),
-      ui.text("可在偏好设置「节假日与倒计时」中开启节日类别或添加自定义纪念日。", {
-        style = "subtitle",
-      }),
-    }
-  end
-
-  local precision = cfg.countdown_precision or "dhms"
-  local big_days, detail_line = fmt.format_countdown_spotlight(focused, precision)
-  local tag_text = focused.holiday_span or focused.category_label
-  local tag_color = focused.holiday_span and GREEN or color.tertiary
-
-  local hero_bg = ui.canvas(432, 90, function(g)
-    g:rect(0, 0, 432, 90, { corner = 14, color = "#FFFFFF0B" })
-  end, { key = "cd_hero_bg", transition = "none" })
-
-  local spotlight = ui.zstack {
-    frame = { w = 432, h = 90 },
-    hero_bg,
-    ui.hstack {
-      frame = { w = 432, h = 90 },
-      padding = { x = 16, y = 14 },
-      align = "center",
-      spacing = 12,
-      ui.vstack {
-        frame = { w = "fill" },
-        spacing = 6,
-        align = "start",
-        ui.hstack {
-          spacing = 8,
-          align = "center",
-          ui.text(focused.name, { key = "cd_name", style = "title" }),
-          ui.text(tag_text, { key = "cd_tag", style = "caption", color = tag_color }),
-        },
-        ui.text(string.format("%s %s  ·  农历%s", focused.date_text, focused.wday, focused.lunar_text), {
-          key = "cd_date", style = "subtitle",
-        }),
+    panel[#panel + 1] = ui.hstack { frame = { w = "fill", h = 38 }, spacing = 10, align = "start",
+      ui.text(item.time or "全天", { style = "metric", color = accent, frame = { w = 42 }, shrink = false }),
+      ui.vstack { align = "start", spacing = 2, frame = { w = "fill" },
+        ui.text(item.title, { style = "label", scroll = { mode = "bounce", delay_ms = 1000 } }),
+        ui.text(item.source, { style = "caption", color = color.secondary }),
       },
-      ui.vstack {
-        spacing = 4,
-        align = "end",
-        ui.text(big_days, {
-          key = "cd_val",
-          style = "kpi",
-          color = focused.days_left == 0 and C.positive or accent,
-          transition = "numeric",
-        }),
-        ui.text(detail_line, {
-          key = "cd_sub",
-          style = "caption",
-          transition = precision == "dhms" and "none" or "fade",
-        }),
-      },
-    },
-  }
-
-  local count = #events
-  local max_offset = math.max(0, count - 3)
-  local group_offset = math.max(0, math.min(max_offset, state.cd_offset or 0))
-  local start_idx = group_offset + 1
-
-  local strip = { spacing = 6, frame = { w = "fill" } }
-  local can_act = handlers ~= nil
-  if count > 3 then
-    local prev_off = group_offset == 0 and max_offset or math.max(0, group_offset - 3)
-    strip[#strip + 1] = ui.button(
-      ui.symbol("ChevronLeft", { size = 13, color = color.secondary }),
-      can_act and function() handlers.on_cd_page(prev_off) end or nil,
-      {
-        key = "cd_prev",
-        disabled = not can_act,
-        shrink = false,
-        frame = { w = 32, h = 38 },
-        accessible_name = "上一组节日",
-      }
-    )
-  end
-
-  local visible_n = math.min(3, count)
-  for slot = 1, visible_n do
-    local ev = events[start_idx + slot - 1]
-    local is_sel = (ev.id == focused.id)
-    local d_txt = ev.days_left == 0 and "今天"
-      or (ev.days_left == 1 and "明天" or (ev.days_left .. "天"))
-    local pill_child = ui.hstack {
-      spacing = 5,
-      padding = { x = 6 },
-      align = "center",
-      ui.text(ev.name, { style = "label", transition = "none" }),
-      ui.text(d_txt, {
-        key = "cd_days:" .. slot,
-        style = "caption",
-        color = ev.days_left <= 3 and C.warning or accent,
-        transition = "none",
-        shrink = false,
-      }),
     }
-    strip[#strip + 1] = ui.button(
-      pill_child,
-      can_act and function() handlers.on_focus_event(ev.id) end or nil,
-      {
-        key = "cd_slot:" .. slot,
-        disabled = not can_act,
-        selected = is_sel,
-        accent = is_sel and accent or nil,
-        frame = { w = "fill", h = 38 },
-        accessible_name = "关注节日 " .. ev.name,
-      }
-    )
   end
-
-  if count > 3 then
-    local next_off = group_offset >= max_offset and 0 or math.min(max_offset, group_offset + 3)
-    strip[#strip + 1] = ui.button(
-      ui.symbol("ChevronRight", { size = 13, color = color.secondary }),
-      can_act and function() handlers.on_cd_page(next_off) end or nil,
-      {
-        key = "cd_next",
-        disabled = not can_act,
-        shrink = false,
-        frame = { w = 32, h = 38 },
-        accessible_name = "下一组节日",
-      }
-    )
-  end
-
-  return ui.vstack {
-    key = "countdown",
-    spacing = 12,
-    spotlight,
-    ui.hstack(strip),
-  }
+  panel[#panel + 1] = ui.spacer()
+  return ui.vstack(panel)
 end
 
 local function noop() end
@@ -661,6 +378,159 @@ local PREVIEW_HANDLERS = {
   on_focus_event = noop,
   on_cd_page = noop,
 }
+
+local function page_calendar(state, cfg, seed, accent, handlers)
+  local month = cfg.calendar_view == "full_month"
+  local grid = state.grid or M.calendar_grid(state, cfg)
+  local selected = grid.selected
+  -- 设置页可能传入正在展开的实时状态，预览始终只用示例数据。
+  local days = handlers == PREVIEW_HANDLERS and {
+    [selected.jdn] = {
+      { time = "09:30", title = "项目评审", source = "工作" },
+      { time = "15:00", title = "提交设计稿", source = "个人" },
+      { time = "18:45", title = "下班取快递", source = "个人" },
+    },
+  } or state.agenda or {}
+  local toolbar = ui.hstack {
+    frame = { w = calendar_w, h = 32 }, spacing = 6,
+    ui.text(grid.range_label, { key = "cal_range", style = "title", transition = "none" }),
+    ui.spacer(),
+    arrow("cal_prev", true, month and "上一个月" or "上一页日历", handlers.on_cal_prev),
+    ui.button(ui.text("今天", { style = "subtitle", color = accent }),
+      handlers.on_cal_today, { key = "cal_today", accessible_name = "回到今天",
+        frame = { w = 54, h = 28 }, shrink = false }),
+    arrow("cal_next", false, month and "下一个月" or "下一页日历", handlers.on_cal_next),
+  }
+
+  local weekdays = { spacing = gap_x }
+  for i, name in ipairs(grid.headers) do
+    weekdays[i] = ui.zstack { frame = { w = day_w, h = 18 },
+      ui.text(name, { style = "caption", color = (name == "六" or name == "日") and color.tertiary or color.secondary }),
+    }
+  end
+
+  local gap_y = month and 2 or 6
+  local day_h = (grid_h - (#grid.weeks - 1) * gap_y) / #grid.weeks
+  local edge = C.adaptive(seed, { usage = "stroke" })
+  local dot = icon_color(seed)
+  local corner = month and 9 or 14
+  local tiles = ui.canvas(calendar_w, grid_h, function(g)
+    for r, week in ipairs(grid.weeks) do
+      for c, cell in ipairs(week) do
+        local x, y = (c - 1) * (day_w + gap_x), (r - 1) * (day_h + gap_y)
+        if cell.is_selected then
+          g:rect(x, y, day_w, day_h, { corner = corner, color = with_alpha(seed, 0.20) })
+          date_outline(g, x, y, day_w, day_h, corner, 1.25, edge)
+        elseif cell.is_today then
+          g:rect(x, y, day_w, day_h, { corner = corner, color = with_alpha(seed, 0.09) })
+        end
+        if days[cell.jdn] then
+          if month then disc(g, x + day_w - 6, y + 6, 2, dot)
+          else disc(g, x + day_w / 2, y + day_h - 7, 2.2, dot) end
+        end
+      end
+    end
+  end, { key = month and "cal_month_bg" or "cal_tiles_bg", transition = "none" })
+
+  local rows = { spacing = gap_y }
+  for r, week in ipairs(grid.weeks) do
+    local cols = { spacing = gap_x }
+    for c, cell in ipairs(week) do
+      local show_month = grid.span_months and (cell.day == 1 or (r == 1 and c == 1))
+      local items = days[cell.jdn]
+      local label = day_name(cell) .. " " .. (month and cell.sub_text or cell.full_sub)
+      cols[c] = ui.button(date_content(cell, accent, month, show_month), function()
+        handlers.on_cal_select(cell.year, cell.month, cell.jdn)
+      end, {
+        key = "cal_day:" .. cell.jdn,
+        style = "plain", coverage = "bounds", frame = { w = day_w, h = day_h },
+        accessible_name = label .. (items and (" · 待办 " .. #items .. " 项") or ""),
+      })
+    end
+    rows[r] = ui.hstack(cols)
+  end
+  return split_page("calendar",
+    ui.vstack { spacing = 5, frame = { w = calendar_w },
+      toolbar, ui.hstack(weekdays),
+      ui.zstack { frame = { w = calendar_w, h = grid_h }, tiles, ui.vstack(rows) },
+    },
+    agenda_panel(selected, days[selected.jdn], state.agenda_page, accent, handlers.on_agenda_page, state.focused))
+end
+
+-- 次页沿用相同的分栏。切换左栏分组不改变已关注的目标。
+local countdown_face = ui.canvas(120, 120, function(g)
+  for i = 0, 59 do
+    local a = i * math.pi / 30
+    local x, y = math.cos(a), math.sin(a)
+    local major = i % 5 == 0
+    local r = major and 50 or 55
+    g:line(60 + x * r, 60 + y * r, 60 + x * 58, 60 + y * 58,
+      { width = major and 2 or 1, color = major and C.accent or color.disabled })
+  end
+end)
+
+local function page_countdown(state, cfg, accent, handlers)
+  local events, focused = state.events, state.focused
+  if not focused then
+    return ui.vstack { key = "countdown", spacing = 10,
+      ui.symbol("Timer", { size = 32, color = accent }),
+      ui.text("暂无倒计时", { style = "title" }),
+      ui.text("在设置中开启节日类别或添加纪念日", { style = "subtitle" }),
+    }
+  end
+
+  local pages = math.ceil(#events / 4)
+  local page = math.min(pages, math.floor((state.cd_offset or 0) / 4) + 1)
+  local function turn(step)
+    return function() handlers.on_cd_page((page - 1 + step) % pages * 4) end
+  end
+  local rows = { frame = { w = calendar_w, h = body_h }, spacing = 7,
+    ui.hstack { frame = { w = "fill", h = 32 }, spacing = 8,
+      ui.text("节日与纪念日", { style = "title" }),
+      ui.spacer(),
+      pages > 1 and arrow("cd_prev", true, "上一组节日", turn(-1)) or nil,
+      pages > 1 and ui.text(page .. " / " .. pages, { style = "metric", color = color.secondary }) or nil,
+      pages > 1 and arrow("cd_next", false, "下一组节日", turn(1)) or nil,
+    },
+  }
+  for i = (page - 1) * 4 + 1, math.min(#events, page * 4) do
+    local ev = events[i]
+    local active = ev.id == focused.id
+    local label = ev.days_left <= 1 and day_distance(ev.days_left) or ev.days_left .. "天"
+    rows[#rows + 1] = ui.button(ui.hstack {
+      frame = { w = "fill" }, padding = { x = 16 }, spacing = 14,
+      ui.text(ev.short_date, { style = "metric", color = active and accent or color.secondary, shrink = false }),
+      ui.vstack { align = "start", spacing = 2, frame = { w = "fill" },
+        ui.text(ev.name, { style = "label", color = active and accent or color.primary }),
+        ui.text(ev.wday .. "  ·  " .. ev.category_label, { style = "caption", color = color.secondary }),
+      },
+      active and state.is_pinned and ui.symbol("Pin", { size = 14, color = accent }) or nil,
+      ui.text(label, { style = "metric", color = active and accent or color.secondary, shrink = false }),
+    }, function() handlers.on_focus_event(ev.id) end, {
+      key = "cd_slot:" .. ev.id, accessible_name = "关注节日 " .. ev.name,
+      frame = { w = "fill", h = 52 }, style = not active and "plain" or nil, selected = active, accent = accent,
+    })
+  end
+  rows[#rows + 1] = ui.spacer()
+
+  local precision = cfg.countdown_precision or "dhms"
+  local days, remaining = fmt.format_countdown_spotlight(focused, precision)
+  return split_page("countdown", ui.vstack(rows), ui.vstack {
+    frame = { w = "fill", h = body_h }, spacing = 7, padding = { x = 12 },
+    ui.spacer(),
+    ui.text(focused.name, { key = "cd_name", style = "title", scroll = { mode = "bounce" } }),
+    ui.text(focused.holiday_span or focused.category_label, { key = "cd_tag", style = "caption",
+      color = focused.holiday_span and GREEN or color.secondary }),
+    ui.zstack { frame = { w = 120, h = 120 }, countdown_face,
+      ui.text(days, { key = "cd_val", style = "kpi", color = focused.days_left == 0 and C.positive or accent,
+        transition = "numeric", frame = { max_w = 96 } }),
+    },
+    ui.text(remaining, { key = "cd_sub", style = "metric", transition = precision == "dhms" and "none" or "fade" }),
+    ui.text(focused.date_text .. " " .. focused.wday .. " · " .. focused.lunar_text,
+      { key = "cd_date", style = "caption", color = color.secondary }),
+    ui.spacer(),
+  })
+end
 
 -- 构建常驻 Activity 的完整呈现视图
 function M.activity_view(state, cfg, handlers, force_expanded_bottom)
@@ -754,30 +624,16 @@ function M.activity_view(state, cfg, handlers, force_expanded_bottom)
     or (cfg.leading_style == "calendar" and calendar_emblem(snap, 20, palette))
     or analog_dial(snap, false, 22, palette)
 
-  -- 展开首行：左侧动态日历页（或腕表表盘），中栏大号时间 + 星期农历干支
+  -- 顶行始终显示此刻的时间和日期；所查日期只影响日历与右栏。
   local exp_time = cfg.expanded_seconds ~= false
-    and string.format("%02d:%02d:%02d", snap.hour, snap.min, snap.sec)
-    or raw_time
-
-  local head_tag = (snap.primary_festival and snap.primary_festival.name)
-    or (snap.today_term and snap.today_term.name)
-    or (snap.wday_short .. " · " .. snap.pillars.shichen)
-  local head_tag_color = (snap.primary_festival or snap.today_term) and accent or color.secondary
-
-  local sub_parts = {
-    string.format("%02d月%02d日", snap.month, snap.day),
-    string.format("农历%s%s年%s", snap.lunar.gz_year, snap.lunar.zodiac, snap.lunar.month_day_name),
-  }
-  if snap.work_tag then
-    sub_parts[#sub_parts + 1] = snap.work_tag == "休" and "休" or "班"
-  end
-  local full_sub = table.concat(sub_parts, "  ·  ")
-
-  local sel_cell = state.cal_selected_jdn and state.cal_selected_jdn ~= snap.jdn
-    and cal.inspect_day(state.cal_selected_jdn, snap.jdn) or nil
+    and string.format("%02d:%02d:%02d", snap.hour, snap.min, snap.sec) or raw_time
+  local date = ("%d年%d月%d日  %s"):format(snap.year, snap.month, snap.day, snap.wday_short)
+  local lunar = ("农历%s%s年%s"):format(snap.lunar.gz_year, snap.lunar.zodiac, snap.lunar.month_day_name)
+  local season = (snap.primary_festival and snap.primary_festival.name)
+    or (snap.today_term and ("今日" .. snap.today_term.name)) or snap.season_note
+    or (snap.term_window.current.name .. "第" .. (snap.term_window.days_since + 1) .. "天")
   local exp_leading = (cfg.leading_style or "calendar") == "calendar"
-    and calendar_emblem(sel_cell or snap, 52, palette)
-    or analog_dial(snap, true, 54, palette)
+    and calendar_emblem(snap, 48, palette) or analog_dial(snap, true, 50, palette)
 
   local open_map = extra_page and { extra = extra_page } or nil
   local show_bottom = force_expanded_bottom or state.expanded
@@ -798,27 +654,22 @@ function M.activity_view(state, cfg, handlers, force_expanded_bottom)
     compact = compact,
     minimal = minimal,
     expanded = {
-      size = "xl",
+      size = expanded_size,
+      header_height = head_h,
       background = cfg.show_backdrop ~= false and build_backdrop(snap, seed, card_skin) or nil,
       leading = exp_leading,
-      center = ui.vstack {
-        spacing = 3,
-        align = "start",
-        ui.hstack {
-          spacing = 10,
-          align = "end",
-          ui.text(exp_time, { key = "time", style = "kpi", transition = "none" }),
-          ui.text(head_tag, {
-            key = "head_status",
-            style = "subtitle",
-            color = head_tag_color,
-            padding = { bottom = 3 },
-          }),
+      center = ui.hstack { frame = { w = "fill" }, spacing = 18,
+        ui.text(exp_time, { key = "time", style = "kpi", transition = "none", layout_priority = -1 }),
+        ui.vstack { spacing = 3, align = "start",
+          ui.text(date, { style = "label" }),
+          ui.text(lunar, { key = "extra", style = "subtitle" }),
         },
-        ui.text(full_sub, {
-          key = "extra",
-          style = "subtitle",
-        }),
+        ui.spacer(),
+        ui.vstack { spacing = 3, align = "start",
+          ui.text(season, { key = "head_status", style = "label", color = accent }),
+          ui.text(snap.pillars.shichen .. "  ·  第" .. snap.week_no .. "周", { style = "caption", color = color.secondary }),
+        },
+        ui.spacer(),
       },
       trailing = ui.hstack {
         spacing = 6,

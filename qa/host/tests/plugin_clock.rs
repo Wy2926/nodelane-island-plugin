@@ -436,6 +436,9 @@ fn headers_residency_and_all_three_channel_previews_render_valid_layouts() {
     let mut host = f.start();
     let initial = next_upsert(&host);
     assert_eq!(initial.views.expanded.size, ExpandedSize::Xl);
+    assert_eq!(initial.views.expanded.width, Some(696.));
+    assert_eq!(initial.views.expanded.height, Some(386.));
+    assert_eq!(initial.views.expanded.header_height, Some(54.));
     assert!(compact_text(&initial).contains("15:39"));
     assert!(compact_text(&initial).contains("冬月十一"));
 
@@ -521,8 +524,11 @@ fn home_clickable_dual_calendars_and_second_page_festival_countdown() {
     present(&host, Some(Presentation::Expanded));
     let exp_snap = next_upsert(&host);
     let exp = expanded(&exp_snap);
-    assert!(has_text(&exp, "2026.12–27.01"));
-    assert!(has_text(&exp, "大雪第13天  ·  距冬至 3天"));
+    assert!(has_text(&exp, "2026年12月 – 2027年1月"));
+    assert!(has_text(&exp, "大雪第13天"));
+    assert!(has_text(&exp, "距冬至 3天"));
+    assert!(has_text(&exp, "当天暂无待办"));
+    assert!(button(&exp, "1月1日 元旦").rect.height >= 60.);
     assert!(has_text(&exp, "平安夜"));
     assert!(has_text(&exp, "圣诞节"));
     assert!(has_text(&exp, "元旦"));
@@ -536,18 +542,19 @@ fn home_clickable_dual_calendars_and_second_page_festival_countdown() {
     click(&host, &exp, "1月1日 元旦");
     let clicked_snap = next_upsert(&host);
     let clicked_exp = expanded(&clicked_snap);
-    assert!(has_text(
-        &clicked_exp,
-        "1/1 周五 · 冬月廿四 · 元旦 · 休3天 · 13天后"
-    ));
+    for label in [
+        "1月1日  周五",
+        "农历冬月廿四 · 元旦 · 休3天",
+        "13天后",
+        "2026年12月19日  周六",
+    ] {
+        assert!(has_text(&clicked_exp, label), "缺少 {label}");
+    }
 
     // 再次点击同一已选格子，便捷取消选中恢复今日状态
     click(&host, &clicked_exp, "1月1日 元旦");
     let unclicked_snap = next_upsert(&host);
-    assert!(has_text(
-        &expanded(&unclicked_snap),
-        "大雪第13天  ·  距冬至 3天"
-    ));
+    assert!(has_text(&expanded(&unclicked_snap), "距冬至 3天"));
 
     // 前后翻页三周日历：严格断言 [<] 与 [>] 按钮坐标像素级静止，绝不随月份文字长短跑位
     let prev_rect_0 = button(&expanded(&unclicked_snap), "上一页日历").rect;
@@ -555,7 +562,9 @@ fn home_clickable_dual_calendars_and_second_page_festival_countdown() {
     click(&host, &expanded(&unclicked_snap), "下一页日历");
     let next_3w = next_upsert(&host);
     let next_3w_exp = expanded(&next_3w);
-    assert!(has_text(&next_3w_exp, "2027.01"));
+    assert!(has_text(&next_3w_exp, "2027年1月"));
+    assert!(has_text(&next_3w_exp, "1月9日  周六"));
+    assert!(has_text(&next_3w_exp, "21天后"));
     assert_eq!(button(&next_3w_exp, "上一页日历").rect, prev_rect_0);
     assert_eq!(button(&next_3w_exp, "下一页日历").rect, next_rect_0);
     let today_rect = button(&next_3w_exp, "回到今天").rect;
@@ -570,7 +579,7 @@ fn home_clickable_dual_calendars_and_second_page_festival_countdown() {
 
     click(&host, &next2_exp, "回到今天");
     let home_3w = next_upsert(&host);
-    assert!(has_text(&expanded(&home_3w), "2026.12–27.01"));
+    assert!(has_text(&expanded(&home_3w), "2026年12月 – 2027年1月"));
 
     // 2. 热切换为「精致日历页卡片 + 整月全景紧凑双历」，校验翻月按钮同样固定不跑位
     let mut month_mode = toml::Table::new();
@@ -579,7 +588,8 @@ fn home_clickable_dual_calendars_and_second_page_festival_countdown() {
     change(&mut host, month_mode);
     let m_snap = next_upsert(&host);
     let m_exp = expanded(&m_snap);
-    assert!(has_text(&m_exp, "2026.12"));
+    assert!(has_text(&m_exp, "2026年12月"));
+    assert!(button(&m_exp, "12月22日 冬至").rect.height >= 34.);
     assert!(
         matches!(&button(&m_exp, "12月22日 冬至").paint, Paint::Button(b) if b.plain && b.bounds)
     );
@@ -590,19 +600,19 @@ fn home_clickable_dual_calendars_and_second_page_festival_countdown() {
     let m_next_rect = button(&m_exp, "下一个月").rect;
     click(&host, &m_exp, "12月22日 冬至");
     let m_sel = next_upsert(&host);
-    assert!(has_text(
-        &expanded(&m_sel),
-        "12/22 周二 · 冬月十四 · 冬至 · 3天后"
-    ));
+    let selected = expanded(&m_sel);
+    assert!(has_text(&selected, "12月22日  周二"));
+    assert!(has_text(&selected, "农历冬月十四 · 冬至"));
+    assert!(has_text(&selected, "3天后"));
     click(&host, &expanded(&m_sel), "下一个月");
     let m_jan = next_upsert(&host);
     let m_jan_exp = expanded(&m_jan);
-    assert!(has_text(&m_jan_exp, "2027.01"));
+    assert!(has_text(&m_jan_exp, "2027年1月"));
     assert_eq!(button(&m_jan_exp, "上一个月").rect, m_prev_rect);
     assert_eq!(button(&m_jan_exp, "下一个月").rect, m_next_rect);
     click(&host, &m_jan_exp, "回到今天");
     let back_snap = next_upsert(&host);
-    assert!(has_text(&expanded(&back_snap), "2026.12"));
+    assert!(has_text(&expanded(&back_snap), "2026年12月"));
 
     // 3. 翻到次页（第 2 页：节假日倒计时），点选「关注节日 元旦」并校验翻组到末组时按钮不跑位
     let page2_snap = turn_page(&host, &back_snap, 1);
@@ -613,7 +623,7 @@ fn home_clickable_dual_calendars_and_second_page_festival_countdown() {
     let pinned_snap = next_upsert(&host);
     assert!(compact_text(&pinned_snap).contains("元旦 13天"));
     let pinned_exp = expanded(&pinned_snap);
-    assert!(has_text(&pinned_exp, "2027-01-01 周五  ·  农历冬月廿四"));
+    assert!(has_text(&pinned_exp, "2027-01-01 周五 · 冬月廿四"));
     assert!(has_text(&pinned_exp, "休3天"));
     assert!(has_text(&pinned_exp, "距元旦 13天"));
 
@@ -709,28 +719,48 @@ fn agenda_combines_independent_providers_and_recovers_after_failure_and_reload()
     let mut host = f.start();
     next_upsert(&host);
     present(&host, Some(Presentation::Expanded));
-    let view = calendar_with(&host, "另 4 项");
-    assert!(has_text(&view, "09:00") && has_text(&view, "核对账单"));
-    button(&view, "12月19日 十一 · 待办 5 项");
-    click(&host, &view, "查看12月19日待办");
-    let list = expanded(&next_upsert(&host));
-    for text in ["12月19日 · 5 项待办", "home", "work", "10:00", "发周报"] {
-        assert!(has_text(&list, text), "缺少 {text}");
+    let list = calendar_with(&host, "5 项待办");
+    button(&list, "12月19日 十一 · 待办 5 项");
+    let calendar_edge = button(&list, "下一页日历").rect.right();
+    for text in [
+        "home",
+        "work",
+        "09:00",
+        "10:00",
+        "核对账单",
+        "评审",
+        "发周报",
+    ] {
+        assert!(
+            list.primitives.iter().any(|p| p.page == Some(0)
+                && p.rect.x > calendar_edge
+                && match &p.paint {
+                    Paint::Text(t) => t.text.content.as_ref() == text,
+                    Paint::ScrollText(t) => t.content.as_ref() == text,
+                    _ => false,
+                }),
+            "日历右栏缺少 {text}"
+        );
     }
+    preview::check(&host, "clock", "clock", "提交设计稿");
+    assert!(!has_text(&list, "提交设计稿"));
     assert!(!has_text(&list, "已完成") && !has_text(&list, "旧记录"));
+    assert!(!has_text(&list, "订车票"));
     click(&host, &list, "下一组待办");
     let last = expanded(&next_upsert(&host));
     assert!(has_text(&last, "全天") && has_text(&last, "订车票"));
-    click(&host, &last, "返回日历");
-    click(
-        &host,
-        &expanded(&next_upsert(&host)),
-        "1月1日 元旦 · 待办 1 项",
-    );
+    click(&host, &last, "上一组待办");
+    let first = expanded(&next_upsert(&host));
+    assert!(has_text(&first, "09:00") && !has_text(&first, "订车票"));
+    click(&host, &first, "下一组待办");
+    let last = expanded(&next_upsert(&host));
+    assert!(has_text(&last, "订车票"));
+    click(&host, &last, "1月1日 元旦 · 待办 1 项");
     let selected = expanded(&next_upsert(&host));
-    assert!(has_text(&selected, "新年打卡"));
+    assert!(has_text(&selected, "1 项待办") && has_text(&selected, "新年打卡"));
     click(&host, &selected, "回到今天");
-    calendar_with(&host, "另 4 项");
+    let today = calendar_with(&host, "5 项待办");
+    assert!(has_text(&today, "09:00") && !has_text(&today, "订车票"));
 
     let notify = || {
         assert!(host.send(
@@ -742,11 +772,11 @@ fn agenda_combines_independent_providers_and_recovers_after_failure_and_reload()
         ));
     };
     notify();
-    assert!(has_text(&calendar_with(&host, "取快递"), "另 4 项"));
+    assert!(has_text(&calendar_with(&host, "取快递"), "5 项待办"));
     notify();
-    assert!(has_text(&calendar_with(&host, "另 3 项"), "10:00"));
+    assert!(has_text(&calendar_with(&host, "4 项待办"), "10:00"));
     notify();
-    calendar_with(&host, "取快递");
+    assert!(has_text(&calendar_with(&host, "取快递"), "5 项待办"));
 
     let home = host
         .plugins()
@@ -755,14 +785,14 @@ fn agenda_combines_independent_providers_and_recovers_after_failure_and_reload()
         .unwrap()
         .clone();
     assert_eq!(host.unload("home"), UnloadResult::Exited);
-    assert!(has_text(&calendar_with(&host, "另 3 项"), "10:00"));
+    assert!(has_text(&calendar_with(&host, "4 项待办"), "10:00"));
     // SAFETY: 重新加载同一隔离目录内的测试入口，新实例的修订号重新从 1 开始。
     unsafe { host.load(home, None) }.unwrap();
-    let restored = calendar_with(&host, "另 4 项");
+    let restored = calendar_with(&host, "5 项待办");
     assert!(has_text(&restored, "09:00") && !has_text(&restored, "取快递"));
     assert_eq!(host.unload("work"), UnloadResult::Exited);
     assert_eq!(host.unload("home"), UnloadResult::Exited);
-    let plain = calendar_with(&host, "距冬至 3天");
+    let plain = calendar_with(&host, "当天暂无待办");
     button(&plain, "12月19日 十一");
     assert_eq!(host.unload("clock"), UnloadResult::Exited);
 }
