@@ -5,6 +5,7 @@
 ## 开发与发布
 
 - [选择 API](guide/api.md) — 发布状态、编辑偏好、调用原生模块。
+- [待办协作协议](protocols/todo.md) — 提供待办、聚合多来源日历、向本机 Agent 开放工具。
 - [插件界面与主题适配](guide/theming.md) — 业务界面规范、动态配色、玻璃与任务栏透明主题。
 - [打包、导入与发布](guide/publish.md) — 从 Lua 文件到签名包。
 

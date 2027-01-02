@@ -340,7 +340,7 @@ fn signed_packages_start_in_an_empty_installation() -> Result<(), Box<dyn std::e
         assert!(plugin.notification_sources.values().all(|enabled| !enabled));
     }
     for id in &ids {
-        assert!(managed::uninstall(&root, id)?);
+        assert!(managed::uninstall(&root, id)?.is_some());
     }
     host.refresh_preferences();
     // 卸载后须等本轮扫描和退役清理结束，防止旧快照误报。

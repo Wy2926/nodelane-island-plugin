@@ -8,15 +8,18 @@
 | --- | --- |
 | 发布内容、监听事件、读写设置 | 宿主全局表 `island` |
 | 组合桌面内容 | `island.ui` 或 `require "island.presentation"` |
+| 在展开体中滚动选值 | `island.ui.wheel_picker(items, index, on_change, opts)`（`@min_host 0.5.1`），多列联动见[随手记](../examples/index.md#随手记) |
 | 适配和定制桌面主题 | `island.ui.color`、`island.theme`（自适应契约从 `0.4.15` 起），见[插件界面与主题适配](theming.md) |
 | 从岛上打开本插件设置 | 在控件操作或提醒的 `on_click` 回调中调用 `island.open_settings()`（`@min_host 0.4.2`） |
 | 编辑偏好 | `island.prefs` 或 `require "island.forms"` |
+| 在同一宿主的插件间协作 | `require "island.services"` 按协议发现、绑定、异步调用和订阅，见[待办协作协议](../protocols/todo.md) |
+| 向本机 Agent 提供工具 | 在 `==MCP==` 声明后用 `island.mcp.register` 登记，由用户逐项开放，见[待办工具](../protocols/todo.md#本机-mcp) |
 | 接收指定应用的新系统通知 | `island.notifications.watch`（`0.4.1` 起）；`0.4.2` 增加 `item.avatar`、`item.has_inline_image`，具体来源可用 `default_enabled`、`activation_keys` 和 `activation_origins` 声明默认接收、分类标记和原通知点击入口 |
 | 发起 HTTP 请求 | `require "island.http"`（`@min_host 0.4.2`），见[测试连接](../modules/http.md) |
 | 运行进程、读系统状态 | 插件[随包携带的模块](../modules/index.md) |
 | 从工作线程投递事件 | [原生桥接](../examples/native.md) `IslandApi`，ABI 2 |
 
-宿主内置 LuaJIT 2.1、`island.presentation`、`island.forms` 和 `island.http`。表单子模块和自动生成的动作名是内部实现。
+宿主内置 LuaJIT 2.1、`island.presentation`、`island.forms` 和 `island.http`。表单子模块和自动生成的动作名是内部实现。使用插件协作和本机 MCP 须配套支持这些契约的宿主及 CLI，详见宿主仓库 `docs/plugin-api/services.md` 和 `docs/plugin-api/mcp.md`。
 
 参数与边界条件见《NodeLane Island 插件 API》（宿主仓库 `docs/plugin-api/index.md`）。用目标构建对应的 `sdk/lua` 做补全，不必把它复制进插件包。
 

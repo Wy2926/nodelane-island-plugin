@@ -4,6 +4,8 @@
 mod activity;
 #[path = "common/appdata.rs"]
 mod appdata;
+#[path = "common/cdylib.rs"]
+mod cdylib;
 #[allow(dead_code)]
 #[path = "common/forms.rs"]
 mod forms;
@@ -33,6 +35,10 @@ use support::Fixture;
 
 const INIT_SOURCE: &str = include_str!("../../../plugins/clock/init.lua");
 const SIBLING_MODULES: &[(&str, &str)] = &[
+    (
+        "agenda.lua",
+        include_str!("../../../plugins/clock/agenda.lua"),
+    ),
     (
         "calendar.lua",
         include_str!("../../../plugins/clock/calendar.lua"),
@@ -156,6 +162,12 @@ fn setup(settings_toml: &str) -> Option<Fixture> {
     }
     let dir = f.dir.join("plugins/clock");
     fs::create_dir_all(dir.join("clock.store")).unwrap();
+    fs::create_dir(dir.join("island")).unwrap();
+    fs::copy(
+        cdylib::build(&["json"], false).join("island_json.dll"),
+        dir.join("island/json.dll"),
+    )
+    .unwrap();
     fs::copy(
         "../../plugins/clock/assets/icon.png",
         dir.join("clock.store/icon.png"),
@@ -626,6 +638,211 @@ fn home_clickable_dual_calendars_and_second_page_festival_countdown() {
     present(&host, Some(Presentation::Compact));
     let _ = next_upsert(&host);
     assert_eq!(host.unload("clock"), UnloadResult::Exited);
+}
+
+// 多个服务分别异步返回，首次展开和翻页也会先发布尚未带待办的日历。
+#[track_caller]
+fn calendar_with(host: &PluginHost, text: &str) -> Layout {
+    for _ in 0..12 {
+        let view = expanded(&next_upsert(host));
+        if has_text(&view, text) {
+            return view;
+        }
+    }
+    panic!("日历未显示 {text}");
+}
+
+#[test]
+fn agenda_combines_independent_providers_and_recovers_after_failure_and_reload() {
+    let Some(f) = setup("") else { return };
+    f.install_modules(&cdylib::build(&["json"], false), &["json"]);
+    // 两个来源使用不同入口、相同任务 ID 和标题。第一份清单还跨两页返回。
+    f.plugin(
+        "work",
+        r#"
+        local json = require "island.json"
+        local revised = false
+        require("island.services").register({entry="office", protocol="nodelane.todo/1"}, function(req)
+            assert(req.operation == "agenda")
+            local q = assert(json.decode(req.payload))
+            assert(q.from == "2026-12-14" and q.to == "2027-01-04")
+            -- 第一轮翻页前内容改变。日历应从头补查，不能混进旧条目。
+            if not revised then
+                if not q.cursor then
+                    return [[{"revision":10,"next_cursor":"old","items":[
+                        {"id":"9","title":"旧记录","date":"2026-12-19","time":"08:00","done":false}]}]]
+                end
+                assert(q.cursor == "old")
+                revised = true
+                return '{"error":"stale_cursor"}'
+            end
+            if not q.cursor then
+                return [[{"revision":11,"next_cursor":"more","items":[
+                    {"id":"1","title":"核对账单","date":"2026-12-19","time":"10:00","done":false},
+                    {"id":"2","title":"已完成","date":"2026-12-19","done":true},
+                    {"id":"3","title":"评审","date":"2026-12-19","time":"14:00","done":false}]}]]
+            end
+            assert(q.cursor == "more")
+            return [[{"revision":11,"items":[
+                {"id":"4","title":"发周报","date":"2026-12-19","time":"17:00","done":false},
+                {"id":"5","title":"订车票","date":"2026-12-19","done":false},
+                {"id":"6","title":"新年打卡","date":"2027-01-01","done":false}]}]]
+        end)
+        "#,
+    );
+    f.plugin(
+        "home",
+        r#"
+        local revision = 1
+        local reg = require("island.services").register({entry="family", protocol="nodelane.todo/1"}, function(req)
+            assert(req.operation == "agenda")
+            if revision == 3 then return "malformed" end
+            return ('{"revision":%d,"items":[{"id":"1","title":"%s","date":"2026-12-19","time":"09:00","done":false}]}')
+                :format(revision, revision == 1 and "核对账单" or "取快递")
+        end)
+        island.on("change", function()
+            revision = revision + 1
+            assert(reg:notify("changed", '{"revision":' .. revision .. '}') == 1)
+        end)
+        "#,
+    );
+    let mut host = f.start();
+    next_upsert(&host);
+    present(&host, Some(Presentation::Expanded));
+    let view = calendar_with(&host, "另 4 项");
+    assert!(has_text(&view, "09:00") && has_text(&view, "核对账单"));
+    button(&view, "12月19日 十一 · 待办 5 项");
+    click(&host, &view, "查看12月19日待办");
+    let list = expanded(&next_upsert(&host));
+    for text in ["12月19日 · 5 项待办", "home", "work", "10:00", "发周报"] {
+        assert!(has_text(&list, text), "缺少 {text}");
+    }
+    assert!(!has_text(&list, "已完成") && !has_text(&list, "旧记录"));
+    click(&host, &list, "下一组待办");
+    let last = expanded(&next_upsert(&host));
+    assert!(has_text(&last, "全天") && has_text(&last, "订车票"));
+    click(&host, &last, "返回日历");
+    click(
+        &host,
+        &expanded(&next_upsert(&host)),
+        "1月1日 元旦 · 待办 1 项",
+    );
+    let selected = expanded(&next_upsert(&host));
+    assert!(has_text(&selected, "新年打卡"));
+    click(&host, &selected, "回到今天");
+    calendar_with(&host, "另 4 项");
+
+    let notify = || {
+        assert!(host.send(
+            "home",
+            PluginEvent::Custom {
+                name: "change".into(),
+                payload: None,
+            }
+        ));
+    };
+    notify();
+    assert!(has_text(&calendar_with(&host, "取快递"), "另 4 项"));
+    notify();
+    assert!(has_text(&calendar_with(&host, "另 3 项"), "10:00"));
+    notify();
+    calendar_with(&host, "取快递");
+
+    let home = host
+        .plugins()
+        .iter()
+        .find(|p| p.id == "home")
+        .unwrap()
+        .clone();
+    assert_eq!(host.unload("home"), UnloadResult::Exited);
+    assert!(has_text(&calendar_with(&host, "另 3 项"), "10:00"));
+    // SAFETY: 重新加载同一隔离目录内的测试入口，新实例的修订号重新从 1 开始。
+    unsafe { host.load(home, None) }.unwrap();
+    let restored = calendar_with(&host, "另 4 项");
+    assert!(has_text(&restored, "09:00") && !has_text(&restored, "取快递"));
+    assert_eq!(host.unload("work"), UnloadResult::Exited);
+    assert_eq!(host.unload("home"), UnloadResult::Exited);
+    let plain = calendar_with(&host, "距冬至 3天");
+    button(&plain, "12月19日 十一");
+    assert_eq!(host.unload("clock"), UnloadResult::Exited);
+}
+
+#[test]
+fn agenda_queries_visible_dates_cancels_old_pages_and_refreshes_on_reopen() {
+    let Some(f) = setup("") else { return };
+    f.install_modules(&cdylib::build(&["json"], false), &["json"]);
+    f.plugin(
+        "office",
+        r#"
+        local json = require "island.json"
+        local calls, pending = 0
+        local expected = {
+            {"2026-12-14", "2027-01-04", "初次展开"},
+            {"2027-01-04", "2027-01-25"},
+            {"2026-12-14", "2027-01-04", "回到今天"},
+            {"2026-11-30", "2027-01-11", "月历"},
+            {"2026-11-29", "2027-01-10", "周日开始"},
+            {"2026-11-29", "2027-01-10", "重新展开"},
+        }
+        require("island.services").register({entry="events", protocol="nodelane.todo/1"}, function(req)
+            calls = calls + 1
+            local e, q = assert(expected[calls]), assert(json.decode(req.payload))
+            assert(req.operation == "agenda" and q.from == e[1] and q.to == e[2])
+            if calls == 2 then
+                pending = req:defer()
+                island.activity { id = "pending" }
+                return
+            end
+            if calls == 3 then
+                local ok, why = pending:send('{"revision":2,"items":[]}')
+                assert(not ok and why == "closed")
+            end
+            return ('{"revision":%d,"items":[{"id":"t","title":"%s","date":"2026-12-19","done":false}]}')
+                :format(calls, e[3])
+        end)
+        "#,
+    );
+    let mut host = f.start();
+    next_upsert(&host);
+    present(&host, Some(Presentation::Expanded));
+    calendar_with(&host, "初次展开");
+    // 时钟秒拍不能触发第二次查询。
+    let tick = step_cmds(&host, "tick 1");
+    let today = expanded(latest_clock(&tick));
+    assert!(has_text(&today, "初次展开"));
+    click(&host, &today, "下一页日历");
+    // 等新日历和提供方领取请求，避免依赖两台 VM 的执行先后。
+    let mut page = None;
+    let mut pending = false;
+    while !pending || page.is_none() {
+        match support::next(&host) {
+            HostCommand::Upsert(s) if s.id == activity_id() => page = Some(expanded(&s)),
+            HostCommand::Upsert(s) if s.id == ActivityId::new("office", "pending") => {
+                pending = true
+            }
+            other => panic!("等待翻页时收到 {other:?}"),
+        }
+    }
+    let page = page.unwrap();
+    assert!(!has_text(&page, "初次展开"));
+    click(&host, &page, "回到今天");
+    calendar_with(&host, "回到今天");
+
+    let mut settings = toml::Table::new();
+    settings.insert("calendar_view".into(), "full_month".into());
+    change(&mut host, settings);
+    let month = calendar_with(&host, "月历");
+    button(&month, "12月19日 十一 · 待办 1 项");
+    let mut settings = toml::Table::new();
+    settings.insert("week_start".into(), "sunday".into());
+    change(&mut host, settings);
+    calendar_with(&host, "周日开始");
+    present(&host, Some(Presentation::Compact));
+    next_upsert(&host);
+    present(&host, Some(Presentation::Expanded));
+    calendar_with(&host, "重新展开");
+    assert_eq!(host.unload("clock"), UnloadResult::Exited);
+    assert_eq!(host.unload("office"), UnloadResult::Exited);
 }
 
 #[test]

@@ -1,1 +1,1 @@
-{ "release": true, "modules": [] }
+{ "release": true, "modules": ["json"] }

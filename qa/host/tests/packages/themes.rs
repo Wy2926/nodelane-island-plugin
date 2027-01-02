@@ -64,7 +64,10 @@ fn load_package(path: &Path) -> Result<(String, Arc<Theme>), Box<dyn Error>> {
     fs::write(paths.config_dir.join("config.toml"), config)?;
     // 不配置开发目录。插件从受管包读取 .store，卸载并删除临时目录后只保留已解码的快照。
     let theme = snapshot(paths, id);
-    assert!(managed::uninstall(&root, id)?, "未找到待卸载主题：{id}");
+    assert!(
+        managed::uninstall(&root, id)?.is_some(),
+        "未找到待卸载主题：{id}"
+    );
     Ok((verified.release.id, theme?))
 }
 

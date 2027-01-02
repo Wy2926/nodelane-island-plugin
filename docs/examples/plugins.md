@@ -2,13 +2,13 @@
 
 每个插件独占 `plugins/<id>/`，`init.lua` 是入口，`build.json` 声明发行状态和原生依赖。打包时复制入口同级的 Lua 模块，将 `assets/` 装配为运行目录下的 `<id>.store/`。`store/` 仅存商店展示资料。下表按安装后的路径列出其他随包文件，开发时按同样的结构[装配调试目录](../modules/index.md)。
 
-[自适应配色](../guide/theming.md)从 **宿主 0.4.15** 起可用。天气、AI 额度、系统时间（日历）、股票与期货、快捷打开、RSS 订阅的当前版本使用[整框按钮](../guide/theming.md#动作范围与分页)，最低要求 **宿主 0.4.16**。本地导入前检查入口的 `@min_host`，使用同版或更高版本的宿主和 CLI。
+[自适应配色](../guide/theming.md)从 **宿主 0.4.15** 起可用。天气、AI 额度、股票与期货、快捷打开、RSS 订阅的当前版本使用[整框按钮](../guide/theming.md#动作范围与分页)，最低要求 **宿主 0.4.16**。系统时间 0.3.0 与随手记 0.3.4 使用[待办协作协议](../protocols/todo.md)。本地导入前检查入口的 `@min_host`，使用支持相应契约的宿主和 CLI。
 
 | 插件 ID | 随包文件 | 可参考的行为 |
 | --- | --- | --- |
 | `battery` | `island/power.dll` | 接电、低电量、告急分别使用一个 Alert Channel。「知道了」只关闭提醒 |
 | `bilibili` | `island/bilibili.dll` | 扫码登录、分类提醒、消息详情和主站每日签到 |
-| `clock` | 无 | 常驻显示系统时间，内置多套预设与自定义占位符模板、矢量表盘与三种胶囊排版；展开首页查看可点击三周或整月阴阳双历与联网自动同步的国务院放假调休，次页查看节日与自定义纪念日精确倒计时，支持一键复制与整点报时 |
+| [`clock`](../protocols/todo.md#日历展示) | `island/json.dll` | 常驻显示系统时间，支持自定义占位符、矢量表盘、三种胶囊排版、一键复制与整点报时。三周或整月阴阳双历合并多个来源的待办，自动同步放假调休，次页展示节日与纪念日倒计时 |
 | [`devices`](../modules/system.md) | `island/devices.dll` | 「显示与设备」常驻显示蓝牙与 2.4G 无线外设电量，充电时显示闪电和流光。可逐台设置名称、图标和显示开关，收起时最多显示 1–4 台。展开时电量环和读数移入对应设备行；超过四台时移入固定顶栏，下方分页浏览。支持自动与手动刷新、预警与告警阈值、颜色和电量提示 |
 | [`dock-avoidance`](../modules/obstacles.md) | `island/obstacles.dll` | 宿主 0.4.13 起。顶部和右侧胶囊自动避开标题栏按钮、Chrome / Edge / 360 标签栏操作区及 WPS 标签页和工具栏。可分别开关应用避让，调整安全间距和归位延迟 |
 | [`fluxdown`](fluxdown.md) | `fluxdown.store/NOTICE.txt` | 查看本机 FluxDown 下载任务、分段进度、速度和剩余时间，接收完成或失败提醒。启用本机管理 API 后可逐个暂停、继续 |
@@ -20,7 +20,7 @@
 | `netease-mailmaster` | `helpers/` 下的辅助程序、依赖和许可声明 | 查看网易邮箱大师的未读邮件和正文预览，在客户端回复，可选通过 IMAP 同步单封已读 |
 | `network` | `island/network.dll` | 上传和下载速度可左右或上下排列，支持固定 `KB/s` 或 `MB/s` 单位，展开查看外网信息和流量趋势 |
 | [`nodeseek`](nodeseek.md) | `island/json.dll`、`island/nodeseek.dll` | 在专属窗口登录后通过 libcurl 每日签到，查看鸡腿、等级、提及、回复、私信和系统通知，按板块和标题关键词监控新帖 |
-| [`notes`](index.md#随手记) | 无 | 原地编辑便签和待办，置顶一条到胶囊，设置单次或每周提醒。使用 Windows 自带的 SQLite 本地保存 |
+| [`notes`](index.md#随手记) | `island/json.dll` | 原地编辑便签和待办，置顶一条到胶囊，设置单次或每周提醒。日历按提醒时间显示待办。使用 Windows 自带的 SQLite 本地保存，通过插件服务和本机 MCP 提供待办 |
 | [`notifications`](index.md#系统通知) | `island/apps.dll`、`island/clipboard.dll` | 按应用、关键词、正则和时段筛选 Windows 通知，合并连续提醒，一键复制验证码或清空收件箱 |
 | `ocr` | `island/clipboard.dll`、`helpers/` 下的辅助程序、ONNX Runtime 和许可声明 | 快捷键框选屏幕，在本机用 PP-OCRv6 识别并复制文字。主岛显示进度和结果通知，设置中可按规格下载或删除模型 |
 | `pokemon-glass` | `pokemon-glass.store/` 下的玻璃底图、立绘与 `NOTICE.txt` | 宿主 0.4.16 起。在「首页 → 交互与动效 → 主题」选择「宝可梦 · 液态玻璃」，搭配六款玻璃和立绘，调整特效、透明度或改用本地图片 |

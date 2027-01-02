@@ -1,15 +1,56 @@
---[[
+--[=[
 ==IslandPlugin==
 @id          notes
 @name        随手记
-@description 写便签、勾选待办，设置一次或每周提醒，把重要的一条钉在胶囊上
-@version     0.2.5
+@description 写便签、设置待办提醒，将重要记录置顶。支持插件协作和本机 MCP 待办工具
+@version     0.3.4
 @author      NodeLane
 @api         1
-@min_host    0.4.15
+@min_host    0.5.1
 @icon        notes.store/icon.png
 @tags        效率 便签 待办 提醒
 ==/IslandPlugin==
+
+==Services==
+todo = { protocol = "nodelane.todo/1" }
+==/Services==
+
+==MCP==
+[todo_list]
+kind = "tool"
+description = "分页列出待办摘要，含没有提醒的待办。可按完成状态筛选，续页时保留筛选条件。"
+inputSchema = '{"type":"object","properties":{"done":{"type":"boolean"},"cursor":{"type":"string"}},"additionalProperties":false}'
+outputSchema = '{"type":"object","properties":{"revision":{"type":"integer"},"items":{"type":"array","items":{"type":"object","required":["id","title","done"]}},"next_cursor":{"type":"string"}},"required":["revision","items"]}'
+annotations = { readOnlyHint = true, openWorldHint = false }
+
+[todo_agenda]
+kind = "tool"
+description = "按本地提醒时间查询未完成待办，包含每周各次提醒。from 含当日，to 不含当日，格式 YYYY-MM-DD，最多 62 天。"
+inputSchema = '{"type":"object","properties":{"from":{"type":"string","format":"date"},"to":{"type":"string","format":"date"},"cursor":{"type":"string"}},"required":["from","to"],"additionalProperties":false}'
+outputSchema = '{"type":"object","properties":{"revision":{"type":"integer"},"items":{"type":"array","items":{"type":"object","required":["id","title","date","done"]}},"next_cursor":{"type":"string"}},"required":["revision","items"]}'
+annotations = { readOnlyHint = true, openWorldHint = false }
+
+[todo_create]
+kind = "tool"
+description = "新建待办。设置未来本地时间 remind_at（YYYY-MM-DDTHH:MM）后显示在日历上。每周重复需给首个提醒及 weekdays（周一至周日为 1 至 7）。"
+inputSchema = '{"type":"object","properties":{"text":{"type":"string","minLength":1,"maxLength":32767},"remind_at":{"type":"string"},"weekdays":{"type":"array","items":{"type":"integer","minimum":1,"maximum":7},"minItems":1,"maxItems":7,"uniqueItems":true}},"required":["text"],"additionalProperties":false}'
+outputSchema = '{"type":"object","properties":{"revision":{"type":"integer"},"item":{"type":"object","required":["id","title","done"]}},"required":["revision","item"]}'
+annotations = { readOnlyHint = false, destructiveHint = false, idempotentHint = false, openWorldHint = false }
+
+[todo_update]
+kind = "tool"
+description = "修改待办。text 替换整篇正文，remind_at 为未来本地时间 YYYY-MM-DDTHH:MM。空字符串关闭提醒，省略则保留。更新提醒时重设每周规则，weekdays 中 1 至 7 代表周一至周日。"
+inputSchema = '{"type":"object","properties":{"id":{"type":"string","minLength":1},"text":{"type":"string","minLength":1,"maxLength":32767},"remind_at":{"type":"string"},"weekdays":{"type":"array","items":{"type":"integer","minimum":1,"maximum":7},"minItems":1,"maxItems":7,"uniqueItems":true}},"required":["id"],"minProperties":2,"additionalProperties":false}'
+outputSchema = '{"type":"object","properties":{"revision":{"type":"integer"},"item":{"type":"object","required":["id","title","done"]}},"required":["revision","item"]}'
+annotations = { readOnlyHint = false, destructiveHint = true, openWorldHint = false }
+
+[todo_set_done]
+kind = "tool"
+description = "设置待办完成状态。每周待办必须传入 todo_list 中当前这次的 occurrence_id，过期请重新查询。"
+inputSchema = '{"type":"object","properties":{"id":{"type":"string","minLength":1},"done":{"type":"boolean"},"occurrence_id":{"type":"string"}},"required":["id","done"],"additionalProperties":false}'
+outputSchema = '{"type":"object","properties":{"revision":{"type":"integer"},"item":{"type":"object","required":["id","title","done"]}},"required":["revision","item"]}'
+annotations = { readOnlyHint = false, destructiveHint = false, idempotentHint = true, openWorldHint = false }
+==/MCP==
 
 ==Settings==
 [default_kind]
@@ -57,8 +98,9 @@ description = "显示记录首行，可完成本次或 10 分钟后再提醒。"
 kind = "alert"
 level = "banner"
 ==/Channels==
-]]
+]=]
 local ffi, bit = require "ffi", require "bit"
+local plan, todo = require "plan", require "todo"
 local ui, cfg = island.ui, island.settings
 local p = require "island.presentation"
 local color, yellow = p.color, ui.color.adaptive("#FFD60A")
@@ -191,33 +233,43 @@ local function prune()
   if cfg.keep_days == 0 then return end
   local cutoff = os.time() - cfg.keep_days * 86400
   if not query("DELETE FROM notes WHERE done > 0 AND done <= ?", cutoff) then return end
+  local before = #items
   for i = #items, 1, -1 do
     if items[i].done > 0 and items[i].done <= cutoff then table.remove(items, i) end
   end
+  if #items ~= before then todo.changed() end
 end
 
-local function save(item, saved)
+local function persist(item)
+  local r = item.alarm or {}
+  if not query([[REPLACE INTO notes (id, body, todo, done, pinned, remind_at, weekdays, due, previous, checked)
+      VALUES (NULLIF(?,0),?,?,?,?,?,?,?,?,?)]],
+      item.id or 0, item.text, item.todo and 1 or 0, item.done, item.pin and 1 or 0,
+      r.at or 0, r.days or 0, r.due or 0, r.previous or 0, r.checked and 1 or 0) then
+    return false
+  end
+  if not item.id then
+    item.id = tonumber(sql.sqlite3_last_insert_rowid(db))
+    table.insert(items, 1, item)
+  end
+  return true
+end
+
+local function save(item, saved, was_todo)
   dismiss(item)
   local function write()
     -- 卸载时无法再发布到点提示；保留数据库里未消费的时间，留给下次启动补发。
     if saved and not act then return end
-    local r = item.alarm or {}
-    if not query([[REPLACE INTO notes (id, body, todo, done, pinned, remind_at, weekdays, due, previous, checked)
-        VALUES (NULLIF(?,0),?,?,?,?,?,?,?,?,?)]],
-        item.id or 0, item.text, item.todo and 1 or 0, item.done, item.pin and 1 or 0,
-        r.at or 0, r.days or 0, r.due or 0, r.previous or 0, r.checked and 1 or 0) then
+    if not persist(item) then
       -- 保留原文，重试成功前不允许切换文档。
       retry = write
       return
-    end
-    if not item.id then
-      item.id = tonumber(sql.sqlite3_last_insert_rowid(db))
-      table.insert(items, 1, item)
     end
     if item.pin then
       for _, other in ipairs(items) do other.pin, other.held = other == item, nil end
     end
     retry = nil
+    if item.todo or was_todo then todo.changed() end
     if saved then saved() end
   end
   write()
@@ -233,6 +285,7 @@ local function remove(item)
     for i, other in ipairs(items) do
       if other == item then table.remove(items, i); break end
     end
+    if item.todo then todo.changed() end
     undo, edit = item, nil
     undo_timer = island.after(5000, function()
       undo, undo_timer = nil, nil
@@ -270,17 +323,7 @@ local function minute(time)
   return t.hour * 60 + t.min
 end
 
--- 星期一是最低位。逐个本地日期构造时刻，跨月、跨夏令时也不用固定的 24 小时推算。
-local function next_time(r, after)
-  local d = os.date("*t", after)
-  for delta = 0, 7 do
-    if r.days == 0 or bit.band(r.days, 2^((d.wday + 5 + delta) % 7)) ~= 0 then
-      local t = os.time { year = d.year, month = d.month, day = d.day + delta,
-        hour = math.floor(r.at / 60), min = r.at % 60, sec = 0 }
-      if t > after then return t end
-    end
-  end
-end
+local next_time = plan.next_time
 
 local function same_day(a, b)
   return os.date("%Y%j", a) == os.date("%Y%j", b)
@@ -294,12 +337,18 @@ local function day_label(time)
   return ("%d月%d日"):format(d.month, d.day)
 end
 
-local function advance(r, now)
-  r.previous = math.max(r.due, now)
-  r.due, r.checked = next_time(r, r.previous), false
+local function calendar_day(time)
+  local d = os.date("*t", time)
+  local date = ("%d月%d日  周%s"):format(d.month, d.day, days[(d.wday + 5) % 7 + 1])
+  return d.year == os.date("*t", os.time()).year and date or d.year .. "年" .. date
 end
 
-local function toggle_done(item, notified)
+local function advance(r, now)
+  r.previous = r.due
+  r.due, r.checked = next_time(r, math.max(r.previous, now)), false
+end
+
+local function change_done(item, notified)
   local r, now = item.alarm, os.time()
   if r and r.days ~= 0 then
     -- 已提醒的本次只打勾；提前完成才跳过一轮。撤勾只补回尚未到点的那次。
@@ -318,8 +367,12 @@ local function toggle_done(item, notified)
     -- 暂留期间撤勾也还原图钉；收起或换钉已清除 held，不抢回新位置。
     item.done, item.recent, item.pin, item.held = 0, nil, item.held or false, nil
     if r and r.due <= now then item.alarm = nil end
-    if history then home() end
   end
+end
+
+local function toggle_done(item, notified)
+  change_done(item, notified)
+  if history then home() end
   save(item)
 end
 
@@ -338,6 +391,12 @@ local function title(item)
   return item.text:match("%S[^\r\n]*") or "新记录"
 end
 
+-- 外部输入和旧库按编辑框的硬换行规则处理，摘要只取第一行。
+local function normalize(text)
+  return (text:gsub("\r\n?", "\n"):gsub("[\v\f]", "\n")
+    :gsub("\u{85}", "\n"):gsub("\u{2028}", "\n"):gsub("\u{2029}", "\n"))
+end
+
 -- 胶囊随当前内容一同展开，避免在编辑框上方重复首行；编辑其他条目时仍能看到置顶。
 local function group_key(item)
   return item and item.pin and item.id and "doc:" .. item.key or "notes"
@@ -347,6 +406,11 @@ local function icon(name, label, key, click, tint, accent)
   return ui.button(ui.symbol(name, { color = tint or color.secondary }), click, {
     key = key, accessible_name = label, accent = accent, frame = { w = 32, h = 32 }, shrink = false,
   })
+end
+
+-- 宿主顶栏的左槽默认居中，余宽留在按钮右侧，与正文左边缘对齐。
+local function left_slot(child, width)
+  return ui.hstack { frame = { w = width or "fill" }, child, ui.spacer() }
 end
 
 local function pin_button(item)
@@ -368,10 +432,6 @@ local function show_history()
   prune()
   history = true
   refresh()
-end
-
-local function hhmm(min)
-  return ("%02d:%02d"):format(math.floor(min / 60), min % 60)
 end
 
 local function repeat_label(mask)
@@ -432,109 +492,113 @@ local function arm(first)
 end
 
 local function start_alarm(item)
-  local existing = item.alarm
-  picker = { item = item, at = existing and existing.at or (minute() + 30) % 1440,
-    days = existing and existing.days or 0 }
+  local r = item.alarm
+  local due = r and r.due or os.time() + 30 * 60
+  picker = { item = item, date = plan.date(due), at = r and r.at or minute(due),
+    days = r and r.days or 0, exact = r and r.days == 0 and due or nil }
   refresh()
 end
 
-local function bell(item, placement)
+-- plain 按钮仍按外框绘制悬停和焦点，留白要放在内容里。
+local list_inset = 14
+
+local function bell(item, in_list)
   local r = item.alarm
-  local header = placement == "header"
   local recurring = r and r.days ~= 0 and minute(r.due) == r.at
   local child = ui.symbol(recurring and "RepeatAll" or "Bell", {
-    size = header and 12 or 15, color = r and yellow or color.secondary })
+    size = in_list and 13 or 15, color = r and yellow or color.secondary })
   local label = "编辑提醒 " .. title(item)
   if r then
     local day, time = day_label(r.due), os.date("%H:%M", r.due)
-    -- 顶栏的日期与时间叠放，让标题和摘要各自从同一列起排。
-    if header then
-      child = ui.vstack { spacing = 1, ui.text(day, { style = "caption", color = yellow }),
-        ui.hstack { spacing = 4, child, ui.text(time, { style = "metric", color = yellow }) } }
+    local rule = repeat_label(r.days)
+    if in_list then
+      local prefix = (r.days ~= 0 or day == "今天" or day == "明天") and day .. " " or ""
+      child = ui.vstack { align = "end", spacing = 3, padding = { x = list_inset },
+        ui.hstack { spacing = 5, child, ui.text(prefix .. time, { style = "metric", color = yellow }) },
+        ui.text(r.days ~= 0 and rule or calendar_day(r.due), { style = "caption", color = color.secondary }) }
     else
-      local prefix = placement and day ~= "今天" and day .. " " or ""
       child = ui.hstack { spacing = 5, padding = { x = 8 }, child,
-        ui.text(prefix .. time, { style = "metric", color = yellow }) }
+        ui.text(day .. " " .. time, { style = "metric", color = yellow }) }
     end
-    label = label .. " " .. repeat_label(r.days) .. " " .. day .. " " .. time
+    label = label .. " " .. rule .. " " .. day .. " " .. time
+  elseif item.todo then
+    child = ui.hstack { spacing = 5, padding = { x = 9 }, child, ui.text("提醒", { style = "subtitle" }) }
   end
   return ui.button(child, function() start_alarm(item) end, {
-    key = "alarm:" .. item.key, frame = header and { w = 64, h = 44 } or { min_w = r and 78 or 32, h = 32 },
-    shrink = false, accessible_name = label, accent = r and alarm_tint or nil,
+    key = "alarm:" .. item.key, accessible_name = label, shrink = false,
+    frame = in_list and { h = 50, max_w = 160 + 2 * list_inset } or { min_w = r and 78 or 32, h = 32 },
+    style = in_list and "plain" or nil, accent = not in_list and r and alarm_tint or nil,
   })
-end
-
-local function time_part(r, hour)
-  local name, tag = hour and "小时" or "分钟", hour and "hour" or "minute"
-  local function step(direction)
-    local function adjust(amount)
-      local h, m = math.floor(r.at / 60), r.at % 60
-      if hour then h = (h + direction) % 24 else m = (m + direction * amount) % 60 end
-      r.at, r.quick = h * 60 + m, nil
-      refresh()
-    end
-    return ui.button(ui.symbol(direction == 1 and "Add" or "Remove", { size = 14 }), function() adjust(1) end, {
-      key = tag .. direction, frame = { w = 34, h = 34 }, accessible_name = name .. (direction == 1 and "增加" or "减少"),
-      on_long_press = function() adjust(5) end, repeat_ms = 130,
-    })
-  end
-  local n = hour and math.floor(r.at / 60) or r.at % 60
-  return ui.hstack { spacing = 14, step(-1),
-    ui.hstack { spacing = 5, align = "end",
-      ui.text(("%02d"):format(n), { key = tag, style = "kpi", transition = "numeric" }),
-      ui.text(hour and "时" or "分", { color = color.secondary, padding = { bottom = 2 } }) },
-    step(1) }
 end
 
 local function schedule(s)
   local r, item = s.picker, s.picker.item
-  local once = r.days == 0
+  local function cancel() picker = nil; refresh() end
   local function apply(value)
-    item.alarm, picker = value, nil
+    item.alarm = value
+    picker = nil
     if item.id then save(item) else refresh() end
   end
+  local once = r.days == 0
+  local function target()
+    if once then
+      -- 快捷提醒按完整分钟倒计时。重开后直接保存也保留原来的秒数。
+      if r.exact then
+        if r.exact <= os.time() then return end
+        return { at = r.at, days = 0, due = r.exact, previous = 0 }
+      end
+      -- 与 MCP 使用同一套本地时间校验。错过所选分钟时不能静默顺延到明天。
+      return plan.alarm(("%sT%02d:%02d"):format(r.date, math.floor(r.at / 60), r.at % 60))
+    end
+    local old = item.alarm
+    local first = old and old.days == r.days and plan.date(old.due)
+    return { at = r.at, days = r.days, due = next_time(r, os.time(), first), previous = 0 }
+  end
+  local alarm = target()
   local function day(label, value, selected)
     return ui.button(ui.text(label), function()
-      -- 取消最后一个星期直接回到「仅下次」，不和关闭提醒混用。
-      r.days, r.quick = value == 0 and 0 or bit.bxor(r.days, value), nil
+      r.days = value == 0 and 0 or bit.bxor(r.days, value)
+      if r.days ~= 0 then r.exact = nil end
       refresh()
     end, { key = "day:" .. value, selected = selected, accent = selected and yellow or nil,
-      accessible_name = value == 0 and label or "每周" .. label, frame = { w = value == 0 and 78 or 38, h = 38 } })
+      accessible_name = value == 0 and label or "每周" .. label, frame = { w = value == 0 and 84 or "fill", h = 36 } })
   end
-  local week = { spacing = 10, day("仅下次", 0, once) }
+  local week = { spacing = 8, frame = { w = "fill" }, day("仅下次", 0, once) }
   for i, label in ipairs(days) do
     local value = 2^(i-1)
     week[#week + 1] = day(label, value, bit.band(value, r.days) ~= 0)
   end
-  local presets = { spacing = 12, frame = { w = 414 } }
-  for _, opt in ipairs(once and { { "10 分钟后", 10 }, { "30 分钟后", 30 }, { "1 小时后", 60 } }
-      or { { "周一至五", 31 }, { "周末", 96 }, { "每天", 127 } }) do
-    presets[#presets + 1] = ui.button(ui.text(opt[1], { color = color.secondary }), function()
-      if once then
-        r.quick = os.time() + opt[2] * 60
-        r.at = minute(r.quick)
-      else
-        r.days = opt[2]
-      end
-      refresh()
-    end, { key = "preset:" .. opt[1], frame = { w = "fill", h = 32 } })
+  local summary, weekly = "请选择未来的提醒时间"
+  if alarm then
+    local date = calendar_day(alarm.due)
+    if once then
+      local day = day_label(alarm.due)
+      local relative = (day == "今天" or day == "明天") and day .. " · " or ""
+      summary = relative .. date .. os.date("  %H:%M", alarm.due)
+    else
+      summary = repeat_label(r.days) .. os.date("  %H:%M", alarm.due)
+      weekly = ui.vstack { frame = { w = "fill" }, spacing = 6,
+        ui.text("下次提醒", { style = "subtitle", color = color.secondary }),
+        ui.text(date, { style = "title", color = yellow }) }
+    end
   end
-  local function target()
-    local now = os.time()
-    return r.quick and r.quick > now and r.quick or next_time(r, now)
-  end
-  local summary = day_label(target()) .. " " .. hhmm(r.at) .. "  ·  " .. repeat_label(r.days)
   return {
-    size = "xl", leading = icon("ChevronLeft", "取消设置", "cancel", function() picker = nil; refresh() end),
-    center = ui.hstack { key = group_key(s.pinned), p.titles(title(item), summary), ui.spacer(6),
+    size = { tier = "xl", w = 536, h = 302 }, header_height = 48,
+    leading = left_slot(icon("ChevronLeft", "取消设置", "cancel", cancel)),
+    center = ui.hstack { key = group_key(s.pinned), spacing = 8,
+      ui.vstack { align = "start", spacing = 4, frame = { w = "fill" },
+        ui.text(title(item), { style = "title" }),
+        ui.hstack { spacing = 5, ui.symbol(once and "Bell" or "RepeatAll",
+          { size = 13, color = alarm and yellow or ui.color.warning, shrink = false }),
+          ui.text(summary, { style = "subtitle", color = alarm and yellow or ui.color.warning }) } },
       item.alarm and ui.button(ui.text("关闭提醒", { style = "subtitle", color = color.secondary }),
-        function() apply(nil) end, { key = "disable", frame = { w = 76, h = 34 }, shrink = false }) or nil },
+        function() apply(nil) end, { key = "disable", style = "plain", frame = { w = 72, h = 36 }, shrink = false }) or nil },
     trailing = ui.button(ui.text("保存", { color = yellow }), function()
-      apply { at = r.at, days = r.days, due = target(), previous = 0 }
-    end, { key = "save", frame = { w = 66, h = 34 }, accent = yellow }),
-    bottom = ui.vstack { frame = { w = "fill" }, spacing = 16,
-      ui.hstack { spacing = 48, time_part(r, true), time_part(r, false) },
-      ui.hstack(week), ui.hstack(presets) },
+      local value = target()
+      if value then apply(value) else refresh() end
+    end, { key = "save", disabled = not alarm, frame = { w = 68, h = 36 }, accent = yellow }),
+    bottom = ui.vstack { frame = { w = "fill" }, spacing = 12,
+      plan.wheels(r, refresh, weekly), plan.shortcuts(r, refresh, yellow), ui.hstack(week) },
   }
 end
 
@@ -573,7 +637,7 @@ local ring_l, ring_xl = focus_ring(380, 204, 80), focus_ring(480, 260, 90)
 
 local function editor(s)
   local item, empty = s.edit, #s.rows == 0 and not s.edit.id
-  local wide = item.alarm or item.large
+  local wide = item.todo or item.alarm or item.large
   local focused = s.focused and s.focused.item == item
   local leading
   if empty and s.undo then
@@ -583,21 +647,22 @@ local function editor(s)
   elseif empty then
     leading = ui.symbol("Edit", { key = "pencil", color = yellow, size = 20 })
   else
-    leading = icon("ChevronLeft", "返回列表", "back:" .. item.key, back)
+    leading = left_slot(icon("ChevronLeft", "返回列表", "back:" .. item.key, back))
   end
   local mode = item.done > 0 and ui.button(ui.text("恢复待办"), function() toggle_done(item) end,
     { key = "restore:" .. item.key, frame = { w = 106, h = 32 } })
     or ui.segmented(item.todo and "todo" or "note", function(kind)
       item.todo = kind == "todo"
       if not item.todo and item.alarm then item.alarm.checked = false end
-      if item.id then save(item) else refresh() end
+      if item.id then save(item, nil, true) else refresh() end
     end, { key = "kind:" .. item.key, color = yellow, frame = { w = wide and 124 or 100, h = 32 },
       { key = "note", label = "便签" }, { key = "todo", label = "待办" } })
   -- 状态行借用工具栏下的留白，聚焦与失焦时按钮和正文都不移位。
   local hint = focused and ui.hstack { spacing = 5, ui.symbol("Edit", { size = 12, color = yellow }),
     ui.text("编辑中", { style = "caption", color = yellow, shrink = false }),
     ui.text(" ·  Ctrl+Enter 保存", { style = "caption", color = color.secondary }) }
-    or ui.text("点击正文编辑", { style = "caption", color = color.secondary })
+    or ui.text(item.todo and not item.alarm and item.done == 0 and "设置提醒后会显示在日历中" or "点击正文编辑",
+      { style = "caption", color = color.secondary })
   return {
     size = wide and "xl" or "l", background = focused and (wide and ring_xl or ring_l) or nil,
     leading = ui.vstack { padding = { bottom = 22 }, leading },
@@ -619,8 +684,7 @@ local function editor(s)
         local saved = item.text
         if initial ~= saved then
           -- 旧库的硬换行按编辑框规则比较，不能因 CRLF 等差异误报冲突。
-          saved = saved:gsub("\r\n?", "\n"):gsub("[\v\f]", "\n")
-              :gsub("\u{85}", "\n"):gsub("\u{2028}", "\n"):gsub("\u{2029}", "\n")
+          saved = normalize(saved)
         end
         -- 仅显式删除能移除原条目；清空后失焦不能误删。
         if text == initial or text == saved or not text:gsub("　", " "):find("%S") then refresh(); return end
@@ -641,6 +705,8 @@ local function editor(s)
   }
 end
 
+local row_height, row_gap = 56, 2
+
 local function row(item, header, archived)
   local label, done = title(item), item.done > 0 or item.alarm and item.alarm.checked
   local function select_item()
@@ -657,22 +723,31 @@ local function row(item, header, archived)
   else
     mark = icon("Edit", "编辑 " .. label, "edit:" .. item.key, select_item, yellow)
   end
-  local summary = header and item.text:match("^%s*%S[^\n]*\n%s*(%S[^\r\n]*)")
-  local words = ui.vstack { align = "start", spacing = 2, frame = { w = "fill" },
-    ui.text(label, { key = "title:" .. item.key, style = header and "title" or "label",
-      color = done and color.tertiary or color.primary }),
+  -- 摘要只在本地展开列表中显示。单行长标题可用两行，正文取下一条非空行。
+  local summary = item.text:match("^%s*%S[^\r\n]*[\r\n]%s*(%S[^\r\n]*)")
+  local words = ui.vstack { align = "start", spacing = 3, frame = { w = "fill" }, padding = { x = list_inset, y = 6 },
+    ui.text(label, { key = "title:" .. item.key, style = "title", lines = summary and 1 or 2,
+      color = done and color.secondary or color.primary }),
     summary and ui.text(summary, { style = "subtitle", color = color.secondary }) or nil }
   local text = ui.button(words, select_item, { key = "open:" .. item.key, accessible_name = "打开 " .. label,
     on_long_press = item.done == 0 and function() start_alarm(item) end or nil,
-    frame = { w = "fill", min_w = 48, h = header and 48 or 32 }, style = "plain" })
+    frame = { w = "fill", min_w = 48, min_h = 38, max_h = 52 }, style = "plain" })
   local action = archived and icon("Delete", "删除 " .. label, "delete:" .. item.key, function() remove(item) end)
     or item.done == 0 and pin_button(item) or nil
-  local time = item.alarm and item.done == 0 and bell(item, header and "header" or "row") or nil
-  local content = ui.hstack { key = header and group_key(item) or nil, spacing = 6, text, time, action }
-  if header then return mark, content end
-  -- 复用宿主 M / L 顶栏的 56 DIP 左槽和 12 DIP 间隔，图标中心、标题和点击区逐列对齐。
-  return ui.hstack { frame = { w = "fill", h = 32 }, spacing = 12,
-    ui.zstack { frame = { w = 56 }, shrink = false, mark }, content }
+  local time
+  if item.done > 0 then
+    time = ui.vstack { align = "end", spacing = 3, shrink = false, padding = { right = list_inset },
+      ui.text(os.date("%H:%M 完成", item.done), { style = "metric", color = color.secondary }),
+      ui.text(calendar_day(item.done), { style = "caption", color = color.secondary }) }
+  elseif item.alarm then
+    time = bell(item, true)
+  end
+  -- 正文按钮占满余宽，文字右侧留白也可点击或长按。提醒和图钉各自响应。
+  local content = ui.hstack { key = header and group_key(item) or nil, frame = { w = "fill" }, spacing = 4,
+    text, time, action }
+  if header then return left_slot(mark), content end
+  -- 与 L 档顶行共用左槽和列间距，使置顶和翻页前后的标题列对齐。
+  return ui.hstack { frame = { w = "fill", h = row_height }, spacing = 12, left_slot(mark, 56), content }
 end
 
 -- 宿主最多八页，每页三行，给跨组导航留一行。
@@ -689,19 +764,19 @@ local function pages(s, head)
       return ui.button(ui.text(label), function() offset, page = group + delta, 1; refresh() end,
         { key = "group:" .. (group + delta), frame = { w = "fill", h = 32 } })
     end
-    lines[#lines + 1] = ui.hstack { spacing = 8, frame = { w = "fill" },
+    lines[#lines + 1] = ui.hstack { spacing = 8, frame = { w = "fill", h = row_height },
       group > 0 and jump("较新记录", -group_size) or nil, last < #rows and jump("更早记录", group_size) or nil }
   end
   local list = { key = (s.history and "history" or group_key(head)) .. ":" .. group,
     on_change = function(index) if expanded then page = index end end }
   -- 排满三行再翻页，末页余高留在底部。
   for i = 1, #lines, 3 do
-    list[#list + 1] = ui.vstack { key = "page:" .. i, frame = { w = "fill" }, spacing = 1,
-      lines[i], lines[i + 1], lines[i + 2] or ui.spacer() }
+    list[#list + 1] = ui.vstack { key = "page:" .. i, frame = { w = "fill" }, spacing = row_gap,
+      lines[i], lines[i + 1], lines[i + 2] or (#lines > 3 and ui.spacer() or nil) }
   end
   -- 编辑或调提醒时分页器离场；重建时恢复原页，删除末页则停在剩余的最后一页。
   list.initial_page = math.min(s.page, #list)
-  return #list > 1 and ui.pager(list) or list[1]
+  return #list > 1 and ui.pager(list) or list[1], math.min(#lines, 3)
 end
 
 local cover = ui.symbol("Edit", { key = "pencil", size = 22, color = yellow,
@@ -724,25 +799,28 @@ local function board(s)
   if s.picker then return schedule(s) end
   if s.edit then return editor(s) end
   local head = s.fixed and rows[1]
-  local bottom = pages(s, head)
+  local bottom, count = pages(s, head)
+  -- L 档含上下边距 36、顶栏 56 和行距 14。只按整组行数定高，翻到末页不跳动。
+  local size = { tier = "l", w = 536, h = 106 + math.max(count, 1) * (row_height + row_gap) - row_gap }
   if s.history then
     return {
-      size = #rows > 1 and "l" or "m",
-      leading = icon("ChevronLeft", "返回列表", "home", back),
-      center = ui.text("已完成 · " .. #rows, { style = "title" }),
+      size = size,
+      leading = left_slot(icon("ChevronLeft", "返回列表", "home", back)),
+      center = ui.text("已完成 · " .. #rows, { style = "title", padding = { left = list_inset } }),
       trailing = s.undo and undo_button(s.undo) or nil,
-      bottom = bottom or ui.text("还没有已完成的待办", { color = color.secondary, padding = { left = 68 } }),
+      bottom = bottom or ui.text("还没有已完成的待办", { color = color.secondary, padding = { left = 68 + list_inset } }),
     }
   end
   local mark, text
   if head then
     mark, text = row(head, true)
   else
-    mark = cover
-    text = ui.hstack { key = "notes", p.titles("随手记", #rows .. " 条记录 · " .. s.pending .. " 项待办") }
+    mark = left_slot(cover)
+    text = ui.hstack { key = "notes", padding = { left = list_inset },
+      p.titles("随手记", #rows .. " 条记录 · " .. s.pending .. " 项待办") }
   end
   return {
-    size = #rows == 1 and "s" or head and #rows == 2 and "m" or "l",
+    size = count == 0 and { tier = "s", w = 536, h = 96 } or size,
     leading = mark, center = text,
     trailing = ui.hstack { spacing = 6,
       s.undo and undo_button(s.undo) or s.completed and icon("History", "已完成", "history", show_history) or nil,
@@ -812,6 +890,7 @@ local function load()
   home()
   retry = nil
   prune()
+  todo.changed()
 end
 
 local function current(s)
@@ -835,9 +914,9 @@ island.preview(function(request)
   local rows = {
     { key = "a", text = "产品评审\nB306 · 带上平板", todo = true, done = 0, pin = true,
       alarm = { at = 900, days = 31, due = next_time({ at = 900, days = 31 }, os.time()) } },
-    { key = "b", text = "给小林发设计稿", todo = true, done = 0 },
-    { key = "c", text = "咖啡豆 · 水洗耶加雪菲", done = 0 },
-    { key = "d", text = "下班取快递", todo = true, done = 0 },
+    { key = "b", text = "给小林发设计稿\n附上交互原型和新版图标", todo = true, done = 0 },
+    { key = "c", text = "手冲咖啡配方\n水洗耶加雪菲 · 92°C · 粉水比 1:15", done = 0 },
+    { key = "d", text = "下班取快递\n南门自提柜", todo = true, done = 0 },
     { key = "e", text = "读书清单", done = 0 },
     { key = "f", text = "周末骑行路线", done = 0 },
   }
@@ -870,3 +949,21 @@ end)
 
 load()
 act = island.activity { id = "notes", channel = "notes", accent = yellow, view = current, state = state() }
+
+todo.register {
+  items = function() if not retry then return items end end,
+  draft = draft, title = title, normalize = normalize, change_done = change_done,
+  -- 外部写入使用副本。失败不占用编辑器重试槽，也不能在卸载时意外重放。
+  commit = function(item, old)
+    if old and (edit == old or picker and picker.item == old) then return "conflict" end
+    if not persist(item) then return "unavailable" end
+    if old then
+      dismiss(old)
+      old.text, old.alarm = item.text, item.alarm
+      old.done, old.pin, old.recent, old.held = item.done, item.pin, item.recent, item.held
+    end
+    if not expanded and edit and not edit.id then edit = nil end
+    todo.changed()
+    refresh()
+  end,
+}

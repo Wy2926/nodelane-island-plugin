@@ -301,6 +301,67 @@ local function date_content(cell, accent, month, show_month)
   }
 end
 
+-- 查询和绘制复用同一张网格，包含跨月、跨年的相邻日期。
+function M.calendar_grid(state, cfg)
+  local snap, sunday = state.snap, cfg.week_start == "sunday"
+  if cfg.calendar_view == "full_month" then
+    return cal.month_grid(state.cal_year or snap.year, state.cal_month or snap.month,
+      snap.jdn, sunday, state.cal_selected_jdn)
+  end
+  return cal.three_weeks_grid(snap.jdn, state.cal_week_offset, sunday, state.cal_selected_jdn)
+end
+
+local function day_name(cell)
+  return ("%d月%d日"):format(cell.month, cell.day)
+end
+
+local function agenda_summary(cell, rows, accent, change)
+  local first = rows[1]
+  local summary = ui.hstack {
+    spacing = 5,
+    first.time and ui.text(first.time, { style = "caption", color = accent, shrink = false }) or nil,
+    ui.text(first.title, { style = "caption", color = color.primary, layout_priority = -1 }),
+    #rows > 1 and ui.text("另 " .. (#rows - 1) .. " 项", { style = "caption", color = accent, shrink = false }) or nil,
+    ui.symbol("ChevronRight", { size = 10, color = accent, shrink = false }),
+  }
+  return ui.button(summary, function() change(1) end, {
+    key = "agenda:" .. cell.jdn, frame = { h = 20 }, style = "plain", layout_priority = -1,
+    accessible_name = "查看" .. day_name(cell) .. "待办",
+  })
+end
+
+-- 当前日历页内查看当天清单，保留原有翻页手势和倒计时页。
+local function agenda_list(cell, rows, page, accent, change)
+  local pages = math.ceil(#rows / 4)
+  page = math.min(page, pages)
+  local function arrow(key, symbol, name, target)
+    return ui.button(ui.symbol(symbol, { size = 12, color = color.secondary }), function() change(target) end, {
+      key = key, accessible_name = name, frame = { w = 28, h = 24 },
+      disabled = target and (target < 1 or target > pages) or false,
+    })
+  end
+  local list = { key = "calendar", spacing = 3, frame = { w = 431, h = 140 },
+    ui.hstack { frame = { w = "fill", h = 24 }, spacing = 8,
+      arrow("agenda_back", "ChevronLeft", "返回日历", false),
+      ui.text(day_name(cell) .. " · " .. #rows .. " 项待办", { style = "label" }),
+      ui.spacer(),
+      pages > 1 and arrow("agenda_prev", "ChevronLeft", "上一组待办", page - 1) or nil,
+      pages > 1 and ui.text(page .. " / " .. pages, { style = "caption", color = color.secondary }) or nil,
+      pages > 1 and arrow("agenda_next", "ChevronRight", "下一组待办", page + 1) or nil,
+    },
+  }
+  for i = (page - 1) * 4 + 1, math.min(#rows, page * 4) do
+    local item = rows[i]
+    list[#list + 1] = ui.hstack { frame = { w = "fill", h = 25 }, spacing = 10,
+      ui.text(item.time or "全天", { style = "metric", color = accent, frame = { w = 50 }, shrink = false }),
+      ui.text(item.title, { frame = { w = "fill" }, scroll = { mode = "bounce", delay_ms = 1000 } }),
+      ui.text(item.source, { style = "caption", color = color.secondary, frame = { max_w = 120 } }),
+    }
+  end
+  if #list < 5 then list[#list + 1] = ui.spacer() end
+  return ui.vstack(list)
+end
+
 -- 三周大格与整月紧凑模式共用工具栏、底图与全格命中；跨月时仅整月模式淡出邻月。
 local function page_calendar(state, cfg, seed, accent, handlers)
   local snap = state.snap
@@ -309,9 +370,12 @@ local function page_calendar(state, cfg, seed, accent, handlers)
   local cal_m = state.cal_month or snap.month
   local sel_jdn = state.cal_selected_jdn or snap.jdn
   local page_off = state.cal_week_offset or 0
-  local sunday = cfg.week_start == "sunday"
-  local grid = month and cal.month_grid(cal_y, cal_m, snap.jdn, sunday, sel_jdn)
-    or cal.three_weeks_grid(snap.jdn, page_off, sunday, sel_jdn)
+  local grid = state.grid or M.calendar_grid(state, cfg)
+  local days = handlers and handlers.on_agenda_page and state.agenda or {}
+  local selected = days[grid.selected.jdn]
+  if selected and state.agenda_page then
+    return agenda_list(grid.selected, selected, state.agenda_page, accent, handlers.on_agenda_page)
+  end
   local row_count = #grid.weeks
 
   local at_home = sel_jdn == snap.jdn and (month and cal_y == snap.year and cal_m == snap.month
@@ -359,7 +423,7 @@ local function page_calendar(state, cfg, seed, accent, handlers)
       transition = "none",
     }),
     ui.spacer(4),
-    ui.text(summary_txt, {
+    selected and agenda_summary(grid.selected, selected, accent, handlers.on_agenda_page) or ui.text(summary_txt, {
       key = "cal_summary",
       style = "caption",
       color = is_inspecting and accent or color.secondary,
@@ -377,6 +441,7 @@ local function page_calendar(state, cfg, seed, accent, handlers)
     }
   end
 
+  local dot = icon_color(seed)
   local tiles_bg = ui.canvas(total_w, total_h, function(g)
     for r = 1, row_count do
       for c = 1, 7 do
@@ -396,6 +461,7 @@ local function page_calendar(state, cfg, seed, accent, handlers)
         elseif not month then
           g:rect(x, y, cw, ch, { corner = corner, color = "#FFFFFF09" })
         end
+        if days[cell.jdn] then disc(g, x + cw - 5, y + 5, month and 1.8 or 2.2, dot) end
       end
     end
   end, { key = month and "cal_month_bg" or "cal_tiles_bg", transition = "none" })
@@ -410,6 +476,8 @@ local function page_calendar(state, cfg, seed, accent, handlers)
       local inner = date_content(cell, accent, month, show_month)
       local slot_key = string.format(month and "cm:%d:%d" or "c3:%d:%d", r, c)
       if can_click then
+        local day = days[cell.jdn]
+        local label = day_name(cell) .. " " .. (month and cell.sub_text or cell.full_sub)
         cols[c] = ui.button(inner, function()
           handlers.on_cal_select(cell.year, cell.month, cell.jdn)
         end, {
@@ -417,7 +485,7 @@ local function page_calendar(state, cfg, seed, accent, handlers)
           style = "plain",
           coverage = "bounds",
           frame = { w = cw, h = ch },
-          accessible_name = string.format("%d月%d日 %s", cell.month, cell.day, month and cell.sub_text or cell.full_sub),
+          accessible_name = label .. (day and (" · 待办 " .. #day .. " 项") or ""),
         })
       else
         cols[c] = ui.zstack { key = slot_key, frame = { w = cw, h = ch }, inner }

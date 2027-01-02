@@ -2,13 +2,13 @@
 ==IslandPlugin==
 @id          clock
 @name        系统时间
-@description 常驻显示系统时间，支持多种预设与自定义占位符模板；展开首页即见精雅阴阳月历与节气调休，翻页查看任意节日精确倒计时，节日当天自动切换主题皮肤
-@version     0.2.2
+@description 常驻显示系统时间，支持多种预设与自定义占位符模板。展开日历查看各来源的待办、农历和节气调休，翻页查看节日倒计时，节日当天自动切换主题皮肤
+@version     0.3.0
 @author      NodeLane
 @api         1
-@min_host    0.4.16
+@min_host    0.5.1
 @icon        clock.store/icon.png
-@tags        系统 生活 时间 日历 节日
+@tags        系统 生活 时间 日历 节日 待办
 ==/IslandPlugin==
 
 ==Settings==
@@ -274,7 +274,7 @@ default = true
 ==Channels==
 [clock]
 label = "系统时间与日历"
-description = "常驻显示系统时间与历法信息，展开首页查看精雅月历与当日农历节气，次页浏览节假日倒计时。"
+description = "常驻显示系统时间与历法信息。展开日历点选带圆点的日期，点击待办摘要查看当天清单。次页浏览节假日倒计时。"
 kind = "activity"
 resident = "always"
 
@@ -294,6 +294,7 @@ level = "peek"
 
 local ffi = require "ffi"
 local cal = require "calendar"
+local agenda = require "agenda"
 local holidays = require "holidays"
 local fmt = require "format"
 local skins = require "skins"
@@ -346,6 +347,7 @@ local is_expanded = false
 local current_page = 1
 local runtime_focus_id = nil
 local cal_year, cal_month, cal_week_offset, cal_selected_jdn = nil, nil, 0, nil
+local agenda_page = false
 local cd_offset = 0
 local last_chime_key = nil
 
@@ -515,6 +517,10 @@ local handlers = {
     cd_offset = next_offset or 0
     refresh_all(false)
   end,
+  on_agenda_page = function(page)
+    agenda_page = page
+    act:set { agenda_page = page }
+  end,
   on_cal_prev = function()
     local st = act and act.state
     if not st then return end
@@ -587,9 +593,19 @@ local function maybe_fire_chime(snap, is_tick)
 end
 
 local schedule_next
+local function update_agenda(days)
+  if not days[act.state.grid.selected.jdn] then agenda_page = false end
+  act:set { agenda = days, agenda_page = agenda_page }
+end
+
 refresh_all = function(is_tick)
   local now_ts, dt, ms = read_clock()
   local next_state = build_state(now_ts, dt)
+  local grid = is_expanded and views.calendar_grid(next_state, cfg)
+  next_state.grid = grid
+  next_state.agenda = grid and agenda.show(grid.weeks, next_state.snap.jdn, update_agenda)
+  if not grid or not next_state.agenda[grid.selected.jdn] then agenda_page = false end
+  next_state.agenda_page = agenda_page
   local skin = skins.resolve(next_state.snap, cfg)
   local accent = skins.accent(next_state.snap, cfg)
   local skin_sig = table.concat({
@@ -710,6 +726,7 @@ island.on("presentation", function(id, mode)
   if is_expanded == next_exp then return end
   is_expanded = next_exp
   if not is_expanded then
+    agenda.close()
     cal_year, cal_month, cal_week_offset, cal_selected_jdn = nil, nil, 0, nil
     cd_offset = 0
   end
@@ -741,6 +758,7 @@ island.on("settings", function(next_cfg)
 end)
 
 island.on("unload", function()
+  agenda.close()
   cancel_timer()
   holidays.cancel_all()
   prefs_session = nil
