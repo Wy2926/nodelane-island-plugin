@@ -3,7 +3,7 @@
 @id          wechat
 @name        微信消息
 @description 通过 UI Automation 读取微信 4.x 会话未读消息，分类提醒并支持点按直达或唤醒微信
-@version     0.1.26
+@version     0.1.27
 @author      NodeLane
 @api         1
 @min_host    0.4.15
@@ -45,15 +45,9 @@ local function images(source)
 end
 
 local wx = images(icon)
-local avatar_views = setmetatable({}, { __mode = "v" })
 local function avatar_for(bytes)
   if not bytes or bytes == "" then return wx end
-  local cached = avatar_views[bytes]
-  if not cached then
-    cached = images { bytes = bytes }
-    avatar_views[bytes] = cached
-  end
-  return cached
+  return images { bytes = bytes }
 end
 
 local channels = { message = true, group = true, service = true, official = true }

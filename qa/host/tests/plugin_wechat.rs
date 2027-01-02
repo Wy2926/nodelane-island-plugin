@@ -105,6 +105,12 @@ function M.watch(fn)
       }
     elseif cmd == "read_xiaolin" then
       listener { added = {}, updated = {}, removed = { "xiaolin" } }
+    elseif cmd == "same_avatar" then
+      -- 旧行已移除，执行一轮回收后立刻重用相同的 PNG。
+      collectgarbage("collect")
+      listener { added = {
+        { id = "xiaolin", kind = "message", title = "小林", body = "新的消息", avatar = png },
+      } }
     elseif cmd == "dual" then
       listener { added = {
         { id = "session:123:小林", kind = "message", title = "小林", body = "账号一" },
@@ -523,6 +529,16 @@ fn wechat_plugin_routes_uia_batches_previews_settings_and_activation() {
     };
     assert_eq!(cleared_inbox.id, inbox_id);
     assert!(!cleared_inbox.active);
+
+    // 同头像再次到达时，横幅、超时入积压和忽略都应正常。
+    let again = step(&host, "same_avatar");
+    assert_eq!(again.len(), 1);
+    let a = check_alert(&again[0], "xiaolin", "message", "小林", "新的消息", 15);
+    finish(&host, &a, Timeout);
+    let list = expanded(&expect_activity(&host, "inbox").views);
+    assert!(labels(&list).contains(&"新的消息"));
+    click(&host, &list, "ignore:xiaolin");
+    assert!(!expect_activity(&host, "inbox").active);
 
     // 双开同名会话不能覆盖；横幅和积压的激活都要带上原实例，兜底也不能变成无参打开。
     let dual = step(&host, "dual");
