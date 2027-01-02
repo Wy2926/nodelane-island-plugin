@@ -1,0 +1,9 @@
+Claude icon (icon.png)
+
+Rendered at 256 x 256 from the Claude icon in Simple Icons.
+Source: https://github.com/simple-icons/simple-icons/blob/develop/icons/claude.svg
+Simple Icons is released under CC0 1.0 Universal.
+
+Claude and the Claude logo are trademarks of Anthropic, PBC. They are used here
+only to identify the program this plugin monitors. This plugin is not made or
+endorsed by Anthropic.
